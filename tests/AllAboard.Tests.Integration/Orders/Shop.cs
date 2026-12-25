@@ -2,6 +2,7 @@ using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Xunit;
 
@@ -16,23 +17,30 @@ public sealed class Shop : IAsyncDisposable
     {
         var database = $"shop_{Guid.NewGuid():N}";
         _services = new ServiceCollection()
-            .AddLogging()
+            .AddLogging(logging => logging.AddProvider(Warnings))
             .AddSingleton(server)
             .AddDbContext<ShopDbContext>(options => server.Configure(options.AddInterceptors(SaveGate), database))
             .AddScoped(_ => outbox)
             .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
             .AddSingleton<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>()
+            .AddSingleton<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>()
             .BuildServiceProvider(validateScopes: true);
     }
 
     /// <summary>Lets a test make saves overlap.</summary>
     public SaveGate SaveGate { get; } = new();
 
+    /// <summary>What the service has logged as a warning or worse.</summary>
+    public RecordedWarnings Warnings { get; } = new();
+
     public FanInHandler<OrderFulfilment, OrderState, ShopDbContext> OrderHandler =>
         _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
 
     public FanInHandler<Stocktake, StocktakeState, ShopDbContext> StocktakeHandler =>
         _services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>();
+
+    public FanInHandler<FaultyProcess, FaultyState, ShopDbContext> FaultyHandler =>
+        _services.GetRequiredService<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>();
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 

@@ -11,7 +11,6 @@ public sealed class FanInHandler<TProcess, TState, TDbContext>
     where TDbContext : DbContext
 {
     private readonly IServiceScopeFactory _scopes;
-    // Nothing uses it until the handler ignores completions that do not count (#5).
     private readonly ILogger _logger;
 
     public FanInHandler(IServiceScopeFactory scopes, ILogger<FanInHandler<TProcess, TState, TDbContext>> logger)
@@ -22,6 +21,7 @@ public sealed class FanInHandler<TProcess, TState, TDbContext>
 
     /// <summary>
     /// Makes one attempt, in a DI scope of its own, and saves once. Any error goes to the caller, which must retry.
+    /// A completion that the process isn't waiting for is logged as a warning and changes nothing.
     /// </summary>
     public async Task HandleAsync(FanInCompletion<TState> completion, CancellationToken cancellationToken = default)
     {
@@ -31,10 +31,34 @@ public sealed class FanInHandler<TProcess, TState, TDbContext>
         var outbox = scope.ServiceProvider.GetRequiredService<IFanInOutbox>();
 
         var process = await db.Set<TProcess>()
-            .SingleAsync(process => process.Id == completion.ProcessId, cancellationToken)
+            .SingleOrDefaultAsync(process => process.Id == completion.ProcessId, cancellationToken)
             .ConfigureAwait(false);
+        var (processId, state, entityId, participant) = completion;
+        if (process is null)
+        {
+            IgnoredCompletionLog.ProcessDoesNotExist(_logger, processId, state, entityId, participant);
+        }
+        else if (process.FindReasonToIgnore(completion) is { } reason)
+        {
+            var remaining = string.Join(", ", process.RemainingParticipants);
+            IgnoredCompletionLog.CompletionDoesNotCount(
+                _logger, processId, reason, state, entityId, participant, remaining);
+        }
+        else
+        {
+            await ApplyAsync(process, participant, db, outbox, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ApplyAsync(
+        TProcess process,
+        string participant,
+        TDbContext db,
+        IFanInOutbox outbox,
+        CancellationToken cancellationToken)
+    {
         db.RequireConcurrencyToken(process);
-        process.Complete(completion.Participant);
+        process.Complete(participant);
         foreach (var message in process.PublishedMessages)
         {
             await outbox.AddAsync(db, message, cancellationToken).ConfigureAwait(false);

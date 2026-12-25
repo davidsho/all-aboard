@@ -16,6 +16,7 @@ public static class FanInDbContextExtensions
         where TState : struct, Enum
     {
         db.RequireConcurrencyToken(process);
+        process.ValidateMove();
         db.Add(process);
         foreach (var message in process.PublishedMessages)
         {

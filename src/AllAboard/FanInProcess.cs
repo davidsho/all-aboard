@@ -13,6 +13,9 @@ public abstract class FanInProcess<TState>
 {
     private readonly List<object> _publishedMessages = [];
 
+    // Whether this instance has called Await or Finish since it was created or loaded.
+    private bool _hasMoved;
+
     public Guid Id { get; private set; } = Guid.CreateVersion7();
 
     /// <summary>The state being waited in, or the last one if the process is finished.</summary>
@@ -33,6 +36,20 @@ public abstract class FanInProcess<TState>
     /// <summary>What this instance has published since it was created or loaded, for the outbox.</summary>
     internal IReadOnlyList<object> PublishedMessages => _publishedMessages;
 
+    /// <summary>
+    /// Says why a completion doesn't count, or returns null if it does. A duplicate looks the same as a participant
+    /// that was never expected. Names are compared exactly, including case.
+    /// </summary>
+    internal string? FindReasonToIgnore(FanInCompletion<TState> completion) =>
+        completion switch
+        {
+            _ when IsCompleted => "is finished",
+            _ when !EqualityComparer<TState>.Default.Equals(completion.State, State) => $"is in state '{State}'",
+            _ when completion.EntityId != AwaitedEntityId => $"is waiting for entity '{AwaitedEntityId}'",
+            _ when !RemainingParticipants.Contains(completion.Participant) => "is not waiting for that participant",
+            _ => null,
+        };
+
     /// <summary>Stops waiting for a participant, and moves on if it was the last one.</summary>
     internal void Complete(string participant)
     {
@@ -40,6 +57,27 @@ public abstract class FanInProcess<TState>
         if (RemainingParticipants.Count == 0)
         {
             OnAllCompleted();
+            ValidateMove();
+        }
+    }
+
+    /// <summary>
+    /// Throws if the process was created, or made its transition, in a way that would leave it waiting forever.
+    /// </summary>
+    internal void ValidateMove()
+    {
+        if (!_hasMoved)
+        {
+            throw new InvalidOperationException(
+                $"'{GetType().Name}' was created, or returned from OnAllCompleted, without calling Await or Finish, "
+                + "so it would never move on.");
+        }
+
+        if (!IsCompleted && _publishedMessages.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"'{GetType().Name}' called Await without publishing anything, so its participants would not know "
+                + "to start. Call Publish after Await.");
         }
     }
 
@@ -59,6 +97,9 @@ public abstract class FanInProcess<TState>
     /// <param name="participants">Who has to complete it.</param>
     protected void Await(TState state, string entityId, IReadOnlyCollection<string> participants)
     {
+        ValidateAwait(entityId, participants);
+        ValidateFirstMove();
+        _hasMoved = true;
         State = state;
         AwaitedEntityId = entityId;
         RemainingParticipants = [.. participants];
@@ -66,8 +107,68 @@ public abstract class FanInProcess<TState>
     }
 
     /// <summary>Ends the process.</summary>
-    protected void Finish() => IsCompleted = true;
+    protected void Finish()
+    {
+        ValidateFirstMove();
+        _hasMoved = true;
+        IsCompleted = true;
+    }
 
-    /// <summary>Passes a message to your outbox, to be saved together with the process.</summary>
-    protected void Publish(object message) => _publishedMessages.Add(message);
+    /// <summary>
+    /// Passes a message to your outbox, to be saved together with the process. Call <see cref="Await"/> or
+    /// <see cref="Finish"/> first.
+    /// </summary>
+    protected void Publish(object message)
+    {
+        if (!_hasMoved)
+        {
+            throw new InvalidOperationException(
+                $"'{GetType().Name}' called Publish before Await or Finish. The message would carry the old state, "
+                + "and every reply to it would be ignored.");
+        }
+
+        _publishedMessages.Add(message);
+    }
+
+    private void ValidateAwait(string entityId, IReadOnlyCollection<string> participants)
+    {
+        if (string.IsNullOrWhiteSpace(entityId))
+        {
+            throw new ArgumentException(
+                $"'{GetType().Name}' called Await, but an entity ID can't be blank.",
+                nameof(entityId));
+        }
+
+        if (participants is null || participants.Count == 0)
+        {
+            throw new ArgumentException(
+                $"'{GetType().Name}' called Await, but it must wait for at least one participant.",
+                nameof(participants));
+        }
+
+        if (participants.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException(
+                $"'{GetType().Name}' called Await, but a participant can't be blank.",
+                nameof(participants));
+        }
+
+        var repeated = participants.GroupBy(participant => participant).FirstOrDefault(group => group.Count() > 1);
+        if (repeated is not null)
+        {
+            throw new ArgumentException(
+                $"'{GetType().Name}' called Await, but participant '{repeated.Key}' is repeated.",
+                nameof(participants));
+        }
+    }
+
+    private void ValidateFirstMove()
+    {
+        if (_hasMoved)
+        {
+            throw new InvalidOperationException(
+                $"'{GetType().Name}' called Await or Finish more than once. It must call one of them, once, when it "
+                + "is created, and again each time OnAllCompleted runs.");
+        }
+    }
 }
