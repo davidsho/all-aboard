@@ -19,5 +19,7 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options, IData
         modelBuilder.Entity<OutboxMessage>();
         modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<OrderFulfilment, OrderState>());
         server.MapConcurrencyToken(modelBuilder.Entity<OrderFulfilment>());
+        modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<Stocktake, StocktakeState>());
+        server.MapConcurrencyToken(modelBuilder.Entity<Stocktake>());
     }
 }

@@ -18,11 +18,21 @@ public sealed class Shop : IAsyncDisposable
         _services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(server)
-            .AddDbContext<ShopDbContext>(options => server.Configure(options, database))
+            .AddDbContext<ShopDbContext>(options => server.Configure(options.AddInterceptors(SaveGate), database))
             .AddScoped<IFanInOutbox, ShopOutbox>()
             .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
+            .AddSingleton<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>()
             .BuildServiceProvider(validateScopes: true);
     }
+
+    /// <summary>Lets a test make saves overlap.</summary>
+    public SaveGate SaveGate { get; } = new();
+
+    public FanInHandler<OrderFulfilment, OrderState, ShopDbContext> OrderHandler =>
+        _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
+
+    public FanInHandler<Stocktake, StocktakeState, ShopDbContext> StocktakeHandler =>
+        _services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>();
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
@@ -34,6 +44,9 @@ public sealed class Shop : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => _services.DisposeAsync();
+
+    /// <summary>A DI scope, such as the one that a consumer handles a message in.</summary>
+    public AsyncServiceScope CreateScope() => _services.CreateAsyncScope();
 
     /// <summary>Adds an order and starts its process, then saves both at once unless told not to.</summary>
     /// <returns>The process ID.</returns>
@@ -55,12 +68,24 @@ public sealed class Shop : IAsyncDisposable
         return process.Id;
     }
 
+    /// <summary>Starts a stocktake that waits for these warehouses.</summary>
+    /// <returns>The process ID.</returns>
+    public async Task<Guid> StartStocktakeAsync(string stocktakeId, IReadOnlyCollection<string> warehouses)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var process = new Stocktake(stocktakeId, warehouses);
+        await db.StartAsync(process, scope.ServiceProvider.GetRequiredService<IFanInOutbox>(), CancellationToken);
+        await db.SaveChangesAsync(CancellationToken);
+        return process.Id;
+    }
+
     /// <summary>Reports that a participant has completed what the process is waiting for now.</summary>
     /// <returns>The process afterwards.</returns>
     public async Task<OrderFulfilment> CompleteAsync(Guid processId, string participant)
     {
         var process = await ReadProcessAsync(processId);
-        await _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>().HandleAsync(
+        await OrderHandler.HandleAsync(
             new FanInCompletion<OrderState>(processId, process.State, process.AwaitedEntityId, participant),
             CancellationToken);
         return await ReadProcessAsync(processId);
