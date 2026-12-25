@@ -57,13 +57,25 @@ public sealed record FanInCompletion<TState>(Guid ProcessId, TState State, strin
     where TState : struct, Enum;
 
 public sealed class FanInHandler<TProcess, TState, TDbContext>
+    where TProcess : FanInProcess<TState>
+    where TState : struct, Enum
+    where TDbContext : DbContext
 {
+    public FanInHandler(IServiceScopeFactory scopes, ILogger<FanInHandler<TProcess, TState, TDbContext>> logger);
+
     public Task HandleAsync(FanInCompletion<TState> completion, CancellationToken cancellationToken = default);
 }
 
 public interface IFanInOutbox
 {
     Task AddAsync(DbContext db, object message, CancellationToken cancellationToken);
+}
+
+public class FanInProcessConfiguration<TProcess, TState> : IEntityTypeConfiguration<TProcess>
+    where TProcess : FanInProcess<TState>
+    where TState : struct, Enum
+{
+    public void Configure(EntityTypeBuilder<TProcess> builder);
 }
 
 public static class FanInDbContextExtensions
@@ -80,6 +92,8 @@ Some mistakes would leave a process waiting forever without an error, so these t
 - `Publish` before `Await` or `Finish`. The event would carry the old state, and every reply to it would be stale.
 - `Await` without a `Publish`, because nobody would know to start.
 - Starting or handling a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
+
+`Await`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAllCompleted`. The base class constructor can't check anything, because EF Core also runs it on every load.
 
 ### Example: order fulfilment
 
@@ -149,11 +163,12 @@ The last line is your concurrency token, here for SQL Server. On PostgreSQL it w
 Start a process in the same save as your own data, then pass it completions from your consumer:
 
 ```csharp
+// Where you create the order. db (ShopDbContext) and outbox (IFanInOutbox) are injected, from the same scope.
 db.Add(order);
 await db.StartAsync(new OrderFulfilment(order.Id, order.IsCollection), outbox, cancellationToken);
 await db.SaveChangesAsync(cancellationToken);
 
-// In your consumer. Acknowledge the message only after this returns, and retry if it throws.
+// In your consumer, with the handler injected. Acknowledge the message only after this returns, and retry if it throws.
 await handler.HandleAsync(
     new FanInCompletion<OrderState>(message.ProcessId, message.State, message.EntityId, "warehouse"),
     cancellationToken);
@@ -165,8 +180,8 @@ Each process type has its own table, holding these properties and your own. You 
 
 | Property | SQL Server | PostgreSQL | Notes |
 |---|---|---|---|
-| `Id` | `uniqueidentifier` | `uuid` | Primary key, version 7 |
-| `State` | `nvarchar(max)` | `text` | The enum's name, so reordering the enum is safe |
+| `Id` | `uniqueidentifier` | `uuid` | Primary key, set by the library |
+| `State` | `nvarchar(max)` | `text` | The enum's name, so reordering the enum doesn't affect saved rows |
 | `AwaitedEntityId` | `nvarchar(max)` | `text` | Compared exactly, including case |
 | `RemainingParticipants` | `nvarchar(max)`, as JSON | `text[]` | Set when a state is entered. Each valid completion removes one |
 | `AwaitingSince` | `datetimeoffset` | `timestamptz` | When the current state was entered. Completions don't change it |
@@ -204,12 +219,12 @@ For each completion, the handler:
 
 It makes one attempt, and any error goes to your consumer. If another completion saved first, that error is EF Core's `DbUpdateConcurrencyException`. The retry loads the new state and carries on from there.
 
-**Your consumer must allow at least as many attempts as there are participants.** Each participant that saves first can cause one rejection, so when 5 finish together, the last may need 5 attempts. These rejections are normal, not a sign of a fault. Handling one process's completions one at a time, such as by using the process ID as the Kafka message key, mostly avoids them.
+**Your consumer must allow at least as many attempts as there are participants.** Each participant that saves first can cause one rejection, so when 5 finish together, the last may need 5 attempts. That is the minimum, and it assumes that only completions change the row. Your own writes to it can cause rejections too, so allow a few more. These rejections are normal, not a sign of a fault. Handling one process's completions one at a time, such as by using the process ID as the Kafka message key, mostly avoids them.
 
 **Participants must:**
 
 - finish their work before reporting, and act only on the process's event
-- return its process ID, state and entity ID unchanged
+- return its process ID, state and entity ID unchanged, with the state sent as its name, not its number
 - cope with receiving the event twice
 
 ## Failure scenarios
@@ -233,9 +248,10 @@ It makes one attempt, and any error goes to your consumer. If another completion
 - **The same state and entity can't be awaited twice in one process.** A late duplicate from the first wait would count towards the second. Use a new entity ID for each attempt, such as a picking ID instead of the order ID.
 - **A duplicate and an unknown participant look the same in the log.** The process only keeps who is left. The warning includes the completion and the remaining list.
 - **The outbox must write through the `DbContext` it is given.** One that runs its own SQL would write outside the transaction.
-- **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws at startup if it is missing.
+- **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws if it is missing. That happens when EF Core first builds the model: when you add a migration, or the first time the app uses the `DbContext`.
 - **The library can't tell whether a concurrency token really changes.** It checks only that there is one. A version number that you forget to increase would let completions overwrite each other.
-- **Don't rename or remove a state while a row is in it.** That row would no longer load.
+- **Messages must carry the state as its name.** .NET's JSON serialiser sends enums as numbers by default. If someone then reorders the enum, messages already on their way mean a different state, so their completions are ignored and the process keeps waiting. `JsonStringEnumConverter` avoids this.
+- **Don't rename or remove a state while a row or message uses it.** The row would no longer load, and the message would no longer match.
 
 ## Test plan
 
@@ -249,7 +265,7 @@ xUnit tests use the public API, with a sample order process. All of them run on 
 | 4. Overdue | Finds only unfinished processes past the cutoff. A completion doesn't reset the time |
 | 5. Deployments | Start a process, change the list in code, then finish it with the old list. The next state uses the new one |
 
-Also tested: a process from start to finish, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token.
+Also tested: a process from start to finish, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
 
 ## Compared with MassTransit and Wolverine
 
