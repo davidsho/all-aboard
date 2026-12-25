@@ -16,12 +16,12 @@ internal static partial class IgnoredCompletionLog
     [LoggerMessage(
         EventId = 2,
         Level = LogLevel.Warning,
-        Message = "Ignored a completion because process {ProcessId} is {Status}. It was for state '{State}' and "
+        Message = "Ignored a completion because process {ProcessId} {Reason}. It was for state '{State}' and "
             + "entity '{EntityId}', from participant '{Participant}'. Still outstanding: [{RemainingParticipants}].")]
-    public static partial void ProcessIsNotWaitingForIt(
+    public static partial void CompletionDoesNotCount(
         ILogger logger,
         Guid processId,
-        string status,
+        string reason,
         Enum state,
         string entityId,
         string participant,

@@ -37,14 +37,18 @@ public abstract class FanInProcess<TState>
     internal IReadOnlyList<object> PublishedMessages => _publishedMessages;
 
     /// <summary>
-    /// Whether a completion counts. It doesn't if it is a duplicate, is for another state or entity, or comes from a
-    /// participant that isn't expected. Names are compared exactly, including case.
+    /// Says why a completion doesn't count, or returns null if it does. A duplicate looks the same as a participant
+    /// that was never expected. Names are compared exactly, including case.
     /// </summary>
-    internal bool IsWaitingFor(FanInCompletion<TState> completion) =>
-        !IsCompleted
-        && EqualityComparer<TState>.Default.Equals(completion.State, State)
-        && completion.EntityId == AwaitedEntityId
-        && RemainingParticipants.Contains(completion.Participant);
+    internal string? FindReasonToIgnore(FanInCompletion<TState> completion) =>
+        completion switch
+        {
+            _ when IsCompleted => "is finished",
+            _ when !EqualityComparer<TState>.Default.Equals(completion.State, State) => $"is in state '{State}'",
+            _ when completion.EntityId != AwaitedEntityId => $"is waiting for entity '{AwaitedEntityId}'",
+            _ when !RemainingParticipants.Contains(completion.Participant) => "is not waiting for that participant",
+            _ => null,
+        };
 
     /// <summary>Stops waiting for a participant, and moves on if it was the last one.</summary>
     internal void Complete(string participant)
@@ -135,7 +139,7 @@ public abstract class FanInProcess<TState>
                 nameof(entityId));
         }
 
-        if (participants.Count == 0)
+        if (participants is null || participants.Count == 0)
         {
             throw new ArgumentException(
                 $"'{GetType().Name}' called Await, but it must wait for at least one participant.",
@@ -163,8 +167,8 @@ public abstract class FanInProcess<TState>
         if (_hasMoved)
         {
             throw new InvalidOperationException(
-                $"'{GetType().Name}' called Await or Finish more than once. Call exactly one of them, once, when it "
-                + "is created and each time OnAllCompleted runs.");
+                $"'{GetType().Name}' called Await or Finish more than once. It must call one of them, once, when it "
+                + "is created, and again each time OnAllCompleted runs.");
         }
     }
 }

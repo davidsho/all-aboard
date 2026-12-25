@@ -15,27 +15,28 @@ namespace AllAboard.Tests.Integration;
 /// </summary>
 public abstract class MisuseTests(IDatabaseServer server)
 {
-    /// <summary>Each mistake, with what its error must say.</summary>
-    public static TheoryData<Mistake, string> Mistakes => new()
+    /// <summary>Each mistake, with the type of its error and what it must say.</summary>
+    public static TheoryData<Mistake, Type, string> Mistakes => new()
     {
-        { Mistake.NoParticipants, "at least one participant" },
-        { Mistake.BlankParticipant, "participant can't be blank" },
-        { Mistake.RepeatedParticipant, "participant 'one' is repeated" },
-        { Mistake.BlankEntityId, "entity ID can't be blank" },
-        { Mistake.NeitherAwaitNorFinish, "without calling Await or Finish" },
-        { Mistake.AwaitTwice, "more than once" },
-        { Mistake.FinishTwice, "more than once" },
-        { Mistake.AwaitThenFinish, "more than once" },
-        { Mistake.FinishThenAwait, "more than once" },
-        { Mistake.PublishFirst, "Publish before Await or Finish" },
-        { Mistake.NoPublish, "without publishing" },
+        { Mistake.NullParticipants, typeof(ArgumentException), "at least one participant" },
+        { Mistake.NoParticipants, typeof(ArgumentException), "at least one participant" },
+        { Mistake.BlankParticipant, typeof(ArgumentException), "participant can't be blank" },
+        { Mistake.RepeatedParticipant, typeof(ArgumentException), "participant 'one' is repeated" },
+        { Mistake.BlankEntityId, typeof(ArgumentException), "entity ID can't be blank" },
+        { Mistake.NeitherAwaitNorFinish, typeof(InvalidOperationException), "without calling Await or Finish" },
+        { Mistake.AwaitTwice, typeof(InvalidOperationException), "more than once" },
+        { Mistake.FinishTwice, typeof(InvalidOperationException), "more than once" },
+        { Mistake.AwaitThenFinish, typeof(InvalidOperationException), "more than once" },
+        { Mistake.FinishThenAwait, typeof(InvalidOperationException), "more than once" },
+        { Mistake.PublishFirst, typeof(InvalidOperationException), "Publish before Await or Finish" },
+        { Mistake.NoPublish, typeof(InvalidOperationException), "without publishing" },
     };
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
     [Theory]
     [MemberData(nameof(Mistakes))]
-    public async Task A_mistake_at_the_start_is_refused(Mistake mistake, string expectedMessage)
+    public async Task A_mistake_at_the_start_is_refused(Mistake mistake, Type expectedType, string expectedMessage)
     {
         await using var shop = await Shop.OpenAsync(server);
         await using var scope = shop.CreateScope();
@@ -44,7 +45,7 @@ public abstract class MisuseTests(IDatabaseServer server)
         var error = await Should.ThrowAsync<Exception>(() =>
             db.StartAsync(new FaultyProcess(mistake, inTransition: false), new ShopOutbox(), CancellationToken));
 
-        ShouldSay(error, expectedMessage);
+        ShouldBe(error, expectedType, expectedMessage);
         // Even if the caller carries on and saves.
         await db.SaveChangesAsync(CancellationToken);
         (await shop.ReadAsync(reader => reader.Set<FaultyProcess>().CountAsync(CancellationToken))).ShouldBe(0);
@@ -53,7 +54,7 @@ public abstract class MisuseTests(IDatabaseServer server)
 
     [Theory]
     [MemberData(nameof(Mistakes))]
-    public async Task A_mistake_in_a_transition_is_refused(Mistake mistake, string expectedMessage)
+    public async Task A_mistake_in_a_transition_is_refused(Mistake mistake, Type expectedType, string expectedMessage)
     {
         await using var shop = await Shop.OpenAsync(server);
         var process = new FaultyProcess(mistake, inTransition: true);
@@ -68,7 +69,7 @@ public abstract class MisuseTests(IDatabaseServer server)
             new FanInCompletion<FaultyState>(process.Id, FaultyState.First, "entity-1", "only"),
             CancellationToken));
 
-        ShouldSay(error, expectedMessage);
+        ShouldBe(error, expectedType, expectedMessage);
         var saved = await shop.ReadAsync(db => db.Set<FaultyProcess>().SingleAsync(CancellationToken));
         saved.State.ShouldBe(FaultyState.First);
         saved.AwaitedEntityId.ShouldBe("entity-1");
@@ -88,8 +89,9 @@ public abstract class MisuseTests(IDatabaseServer server)
         error.Message.ShouldContain("parameterless constructor");
     }
 
-    private static void ShouldSay(Exception error, string expectedMessage)
+    private static void ShouldBe(Exception error, Type expectedType, string expectedMessage)
     {
+        error.ShouldBeOfType(expectedType);
         error.Message.ShouldContain(nameof(FaultyProcess));
         error.Message.ShouldContain(expectedMessage, Case.Sensitive);
     }

@@ -4,6 +4,7 @@ public enum FaultyState { First, Second }
 
 public enum Mistake
 {
+    NullParticipants,
     NoParticipants,
     BlankParticipant,
     RepeatedParticipant,
@@ -47,6 +48,9 @@ public sealed class FaultyProcess : FanInProcess<FaultyState>
     {
         switch (mistake)
         {
+            case Mistake.NullParticipants:
+                AwaitAndPublish("entity-2", null!);
+                break;
             case Mistake.NoParticipants:
                 AwaitAndPublish("entity-2", []);
                 break;

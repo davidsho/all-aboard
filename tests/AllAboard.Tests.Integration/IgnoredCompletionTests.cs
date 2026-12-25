@@ -22,7 +22,8 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         await ShouldIgnoreAsync(
             shop,
             new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", "warehouse"),
-            stillWaitingFor: ["payments"]);
+            stillWaitingFor: ["payments"],
+            reason: "is not waiting for that participant");
     }
 
     [Fact]
@@ -37,7 +38,8 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         await ShouldIgnoreAsync(
             shop,
             new FanInCompletion<OrderState>(processId, OrderState.Preparing, shipping.AwaitedEntityId, "carrier"),
-            stillWaitingFor: ["carrier", "customs"]);
+            stillWaitingFor: ["carrier", "customs"],
+            reason: "is in state 'Shipping'");
     }
 
     [Theory]
@@ -51,7 +53,8 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         await ShouldIgnoreAsync(
             shop,
             new FanInCompletion<OrderState>(processId, OrderState.Preparing, entityId, "warehouse"),
-            stillWaitingFor: ["warehouse", "payments"]);
+            stillWaitingFor: ["warehouse", "payments"],
+            reason: "is waiting for entity 'order-1'");
     }
 
     [Theory]
@@ -65,7 +68,8 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         await ShouldIgnoreAsync(
             shop,
             new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", participant),
-            stillWaitingFor: ["warehouse", "payments"]);
+            stillWaitingFor: ["warehouse", "payments"],
+            reason: "is not waiting for that participant");
     }
 
     [Fact]
@@ -89,19 +93,18 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         await shop.CompleteAsync(processId, "warehouse");
         await shop.CompleteAsync(processId, "payments");
 
-        var warning = await ShouldIgnoreAsync(
+        await ShouldIgnoreAsync(
             shop,
             new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", "payments"),
-            stillWaitingFor: []);
-
-        warning.ShouldContain("finished");
+            stillWaitingFor: [],
+            reason: "is finished");
     }
 
-    /// <returns>The warning.</returns>
-    private static async Task<string> ShouldIgnoreAsync(
+    private static async Task ShouldIgnoreAsync(
         Shop shop,
         FanInCompletion<OrderState> completion,
-        string[] stillWaitingFor)
+        string[] stillWaitingFor,
+        string reason)
     {
         var before = await shop.ReadProcessAsync(completion.ProcessId);
         var outboxBefore = await shop.ReadOutboxAsync();
@@ -114,8 +117,8 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         after.RemainingParticipants.ShouldBe(stillWaitingFor);
         (await shop.ReadOutboxAsync()).ShouldBe(outboxBefore);
         var warning = ShouldHaveWarnedOnceAbout(shop, completion);
+        warning.ShouldContain($"process {completion.ProcessId} {reason}.");
         warning.ShouldContain($"[{string.Join(", ", stillWaitingFor)}]");
-        return warning;
     }
 
     private static string ShouldHaveWarnedOnceAbout(Shop shop, FanInCompletion<OrderState> completion)

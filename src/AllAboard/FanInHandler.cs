@@ -33,46 +33,37 @@ public sealed class FanInHandler<TProcess, TState, TDbContext>
         var process = await db.Set<TProcess>()
             .SingleOrDefaultAsync(process => process.Id == completion.ProcessId, cancellationToken)
             .ConfigureAwait(false);
-        if (process is not null && process.IsWaitingFor(completion))
+        var (processId, state, entityId, participant) = completion;
+        if (process is null)
         {
-            await ApplyAsync(process, completion, db, outbox, cancellationToken).ConfigureAwait(false);
+            IgnoredCompletionLog.ProcessDoesNotExist(_logger, processId, state, entityId, participant);
+        }
+        else if (process.FindReasonToIgnore(completion) is { } reason)
+        {
+            var remaining = string.Join(", ", process.RemainingParticipants);
+            IgnoredCompletionLog.CompletionDoesNotCount(
+                _logger, processId, reason, state, entityId, participant, remaining);
         }
         else
         {
-            LogIgnored(process, completion);
+            await ApplyAsync(process, participant, db, outbox, cancellationToken).ConfigureAwait(false);
         }
     }
 
     private static async Task ApplyAsync(
         TProcess process,
-        FanInCompletion<TState> completion,
+        string participant,
         TDbContext db,
         IFanInOutbox outbox,
         CancellationToken cancellationToken)
     {
         db.RequireConcurrencyToken(process);
-        process.Complete(completion.Participant);
+        process.Complete(participant);
         foreach (var message in process.PublishedMessages)
         {
             await outbox.AddAsync(db, message, cancellationToken).ConfigureAwait(false);
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private void LogIgnored(TProcess? process, FanInCompletion<TState> completion)
-    {
-        var (processId, state, entityId, participant) = completion;
-        if (process is null)
-        {
-            IgnoredCompletionLog.ProcessDoesNotExist(_logger, processId, state, entityId, participant);
-        }
-        else
-        {
-            var status = process.IsCompleted ? "finished" : "not waiting for it";
-            var remaining = string.Join(", ", process.RemainingParticipants);
-            IgnoredCompletionLog.ProcessIsNotWaitingForIt(
-                _logger, processId, status, state, entityId, participant, remaining);
-        }
     }
 }
