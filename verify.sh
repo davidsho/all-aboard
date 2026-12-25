@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds, lints and tests everything. Exits 0 only if all of it passes.
-# Needs .NET 10 and Node 22.
+# Needs .NET 10, Node 22 and a running Docker.
 set -euo pipefail
 cd "$(dirname "$0")"
 
