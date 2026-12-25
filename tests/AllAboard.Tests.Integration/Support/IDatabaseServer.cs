@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace AllAboard.Tests.Integration.Support;
 
@@ -10,4 +11,7 @@ public interface IDatabaseServer
 {
     /// <summary>Points a context at a database on this server. The database doesn't have to exist yet.</summary>
     void Configure(DbContextOptionsBuilder options, string database);
+
+    /// <summary>Maps the concurrency token that SPEC.md shows for this database.</summary>
+    void MapConcurrencyToken(EntityTypeBuilder entity);
 }

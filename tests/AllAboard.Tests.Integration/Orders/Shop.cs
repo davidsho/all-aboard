@@ -1,0 +1,74 @@
+using AllAboard.Tests.Integration.Support;
+
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+using Xunit;
+
+namespace AllAboard.Tests.Integration.Orders;
+
+/// <summary>A service that uses the library, set up as SPEC.md shows, with a new database of its own.</summary>
+public sealed class Shop : IAsyncDisposable
+{
+    private readonly ServiceProvider _services;
+
+    private Shop(IDatabaseServer server)
+    {
+        var database = $"shop_{Guid.NewGuid():N}";
+        _services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(server)
+            .AddDbContext<ShopDbContext>(options => server.Configure(options, database))
+            .AddScoped<IFanInOutbox, ShopOutbox>()
+            .BuildServiceProvider(validateScopes: true);
+    }
+
+    private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
+
+    public static async Task<Shop> OpenAsync(IDatabaseServer server)
+    {
+        var shop = new Shop(server);
+        await shop.ReadAsync(db => db.Database.EnsureCreatedAsync(CancellationToken));
+        return shop;
+    }
+
+    public ValueTask DisposeAsync() => _services.DisposeAsync();
+
+    /// <summary>Adds an order and starts its process, then saves both at once unless told not to.</summary>
+    /// <returns>The process ID.</returns>
+    public async Task<Guid> PlaceOrderAsync(string orderId, bool isCollection = false, bool save = true)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var outbox = scope.ServiceProvider.GetRequiredService<IFanInOutbox>();
+        var order = new Order { Id = orderId, IsCollection = isCollection };
+        var process = new OrderFulfilment(order.Id, order.IsCollection);
+
+        db.Add(order);
+        await db.StartAsync(process, outbox, CancellationToken);
+        if (save)
+        {
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        return process.Id;
+    }
+
+    public Task<OrderFulfilment> ReadProcessAsync(Guid processId) =>
+        ReadAsync(db => db.Set<OrderFulfilment>().SingleAsync(process => process.Id == processId, CancellationToken));
+
+    /// <summary>Every message in the outbox, oldest first.</summary>
+    public async Task<IReadOnlyList<object>> ReadOutboxAsync()
+    {
+        var rows = await ReadAsync(db =>
+            db.Set<OutboxMessage>().OrderBy(message => message.Id).ToListAsync(CancellationToken));
+        return [.. rows.Select(row => row.ToMessage())];
+    }
+
+    /// <summary>Reads with a context of its own, so that the result comes from the database.</summary>
+    public async Task<T> ReadAsync<T>(Func<ShopDbContext, Task<T>> read)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        return await read(scope.ServiceProvider.GetRequiredService<ShopDbContext>());
+    }
+}

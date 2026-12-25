@@ -2,6 +2,7 @@ using AllAboard.Tests.Integration.Support;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 using Testcontainers.MsSql;
 
@@ -22,4 +23,7 @@ public sealed class SqlServer : IDatabaseServer, IAsyncLifetime
     public void Configure(DbContextOptionsBuilder options, string database) =>
         options.UseSqlServer(
             new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = database }.ConnectionString);
+
+    public void MapConcurrencyToken(EntityTypeBuilder entity) =>
+        entity.Property<byte[]>("RowVersion").IsRowVersion();
 }
