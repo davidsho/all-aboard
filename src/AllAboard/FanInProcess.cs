@@ -33,6 +33,16 @@ public abstract class FanInProcess<TState>
     /// <summary>What this instance has published since it was created or loaded, for the outbox.</summary>
     internal IReadOnlyList<object> PublishedMessages => _publishedMessages;
 
+    /// <summary>Stops waiting for a participant, and moves on if it was the last one.</summary>
+    internal void Complete(string participant)
+    {
+        RemainingParticipants = [.. RemainingParticipants.Where(remaining => remaining != participant)];
+        if (RemainingParticipants.Count == 0)
+        {
+            OnAllCompleted();
+        }
+    }
+
     /// <summary>
     /// Decides what happens once every participant has completed <see cref="State"/>. Call <see cref="Await"/> or
     /// <see cref="Finish"/>, then <see cref="Publish"/>. It runs again if a completion is retried, so it must do

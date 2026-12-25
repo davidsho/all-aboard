@@ -20,6 +20,7 @@ public sealed class Shop : IAsyncDisposable
             .AddSingleton(server)
             .AddDbContext<ShopDbContext>(options => server.Configure(options, database))
             .AddScoped<IFanInOutbox, ShopOutbox>()
+            .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
             .BuildServiceProvider(validateScopes: true);
     }
 
@@ -52,6 +53,17 @@ public sealed class Shop : IAsyncDisposable
         }
 
         return process.Id;
+    }
+
+    /// <summary>Reports that a participant has completed what the process is waiting for now.</summary>
+    /// <returns>The process afterwards.</returns>
+    public async Task<OrderFulfilment> CompleteAsync(Guid processId, string participant)
+    {
+        var process = await ReadProcessAsync(processId);
+        await _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>().HandleAsync(
+            new FanInCompletion<OrderState>(processId, process.State, process.AwaitedEntityId, participant),
+            CancellationToken);
+        return await ReadProcessAsync(processId);
     }
 
     public Task<OrderFulfilment> ReadProcessAsync(Guid processId) =>
