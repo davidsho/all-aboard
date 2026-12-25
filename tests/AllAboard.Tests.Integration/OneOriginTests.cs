@@ -1,19 +1,19 @@
 using System.Net;
 
-using ProjectName.Tests.Integration.Support;
+using AllAboard.Tests.Integration.Support;
 
 using Shouldly;
 
 using Xunit;
 
-namespace ProjectName.Tests.Integration;
+namespace AllAboard.Tests.Integration;
 
 public sealed class OneOriginTests
 {
     [Fact]
     public async Task The_app_serves_the_UI_and_the_API_from_one_address()
     {
-        await using var app = new ProjectNameApp();
+        await using var app = new AllAboardApp();
         using var client = app.CreateClient();
 
         using var page = await client.GetAsync("/", TestContext.Current.CancellationToken);

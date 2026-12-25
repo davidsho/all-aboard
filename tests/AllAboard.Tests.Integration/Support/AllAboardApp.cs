@@ -3,10 +3,10 @@ using System.Text.Json;
 
 using Microsoft.AspNetCore.Mvc.Testing;
 
-namespace ProjectName.Tests.Integration.Support;
+namespace AllAboard.Tests.Integration.Support;
 
 /// <summary>The real app, as Program.cs builds it.</summary>
-public sealed class ProjectNameApp : WebApplicationFactory<Program>
+public sealed class AllAboardApp : WebApplicationFactory<Program>
 {
     public async Task<string> ReadVersionAsync()
     {

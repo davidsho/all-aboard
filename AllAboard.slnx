@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AllAboard/AllAboard.csproj" />
+  <Project Path="tests/AllAboard.Tests.Integration/AllAboard.Tests.Integration.csproj" />
+</Solution>

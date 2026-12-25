@@ -15,5 +15,5 @@ Reqnroll scenarios that run the real app. The feature files are the spec for wha
 Run one feature by its tag, after building the UI once:
 
 ```bash
-dotnet test --project tests/ProjectName.Tests.Integration --filter-trait "Category=Version"
+dotnet test --project tests/AllAboard.Tests.Integration --filter-trait "Category=Version"
 ```

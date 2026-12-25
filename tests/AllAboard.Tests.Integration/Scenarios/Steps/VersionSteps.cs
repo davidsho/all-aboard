@@ -1,15 +1,15 @@
-using ProjectName.Tests.Integration.Scenarios.Drivers;
+using AllAboard.Tests.Integration.Scenarios.Drivers;
 
 using Reqnroll;
 
-namespace ProjectName.Tests.Integration.Scenarios.Steps;
+namespace AllAboard.Tests.Integration.Scenarios.Steps;
 
 [Binding]
 public sealed class VersionSteps(VersionDriver version)
 {
-    [When("I ask ProjectName for its version")]
+    [When("I ask AllAboard for its version")]
     public Task WhenIAskForItsVersionAsync() => version.AskAsync();
 
-    [Then("ProjectName answers with version {word}")]
+    [Then("AllAboard answers with version {word}")]
     public void ThenItAnswersWithVersion(string expected) => version.AssertVersion(expected);
 }

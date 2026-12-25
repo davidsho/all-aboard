@@ -22,7 +22,7 @@
             "tsConfig": "tsconfig.app.json",
             "styles": ["src/styles.css"],
             "outputPath": {
-              "base": "../src/ProjectName/wwwroot",
+              "base": "../src/AllAboard/wwwroot",
               "browser": ""
             }
           },

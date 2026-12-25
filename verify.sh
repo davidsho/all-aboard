@@ -21,10 +21,10 @@ for job in "$lint" "$test" "$build"; do wait "$job" || failed=1; done
 
 # After the UI build, because the server serves its output.
 echo "==> Server: build and lint"
-dotnet build ProjectName.slnx
-dotnet format ProjectName.slnx --verify-no-changes --no-restore
+dotnet build AllAboard.slnx
+dotnet format AllAboard.slnx --verify-no-changes --no-restore
 
 echo "==> Server: test"
-dotnet test --solution ProjectName.slnx --no-build
+dotnet test --solution AllAboard.slnx --no-build
 
 echo "==> Everything passed"

@@ -8,4 +8,4 @@ TestResults/
 .DS_Store
 
 # The Angular build, which the server serves
-src/ProjectName/wwwroot/
+src/AllAboard/wwwroot/

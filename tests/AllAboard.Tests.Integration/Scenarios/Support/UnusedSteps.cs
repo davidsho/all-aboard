@@ -7,7 +7,7 @@ using Io.Cucumber.Messages.Types;
 using Reqnroll;
 using Reqnroll.Bindings;
 
-namespace ProjectName.Tests.Integration.Scenarios.Support;
+namespace AllAboard.Tests.Integration.Scenarios.Support;
 
 /// <summary>
 /// Fails the run when a step definition matches no line in any feature, so a step whose wording drifted away from

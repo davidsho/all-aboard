@@ -10,17 +10,17 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS server
 WORKDIR /repo
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
-COPY src/ProjectName/ProjectName.csproj src/ProjectName/
-RUN dotnet restore src/ProjectName
+COPY src/AllAboard/AllAboard.csproj src/AllAboard/
+RUN dotnet restore src/AllAboard
 COPY src/ src/
-COPY --from=ui /repo/src/ProjectName/wwwroot src/ProjectName/wwwroot
+COPY --from=ui /repo/src/AllAboard/wwwroot src/AllAboard/wwwroot
 ARG VERSION=0.0.0
 # Without the launcher, which would only run on the builder's platform.
-RUN dotnet publish src/ProjectName --no-restore --output /app -p:Version="$VERSION" -p:UseAppHost=false
+RUN dotnet publish src/AllAboard --no-restore --output /app -p:Version="$VERSION" -p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=server /app .
 USER $APP_UID
 EXPOSE 8080
-ENTRYPOINT ["dotnet", "ProjectName.dll"]
+ENTRYPOINT ["dotnet", "AllAboard.dll"]

@@ -1,4 +1,4 @@
-namespace ProjectName;
+namespace AllAboard;
 
 public sealed record AppVersion(string Version)
 {

@@ -2,6 +2,6 @@
 **/obj
 **/node_modules
 **/.angular
-src/ProjectName/wwwroot
+src/AllAboard/wwwroot
 .git
 .claude

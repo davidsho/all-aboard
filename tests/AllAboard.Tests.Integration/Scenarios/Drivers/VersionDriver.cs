@@ -1,11 +1,11 @@
-using ProjectName.Tests.Integration.Support;
+using AllAboard.Tests.Integration.Support;
 
 using Shouldly;
 
-namespace ProjectName.Tests.Integration.Scenarios.Drivers;
+namespace AllAboard.Tests.Integration.Scenarios.Drivers;
 
 /// <summary>Asks the app for its version.</summary>
-public sealed class VersionDriver(ProjectNameApp app)
+public sealed class VersionDriver(AllAboardApp app)
 {
     private string? _answer;
 
