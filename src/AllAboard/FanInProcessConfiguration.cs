@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -12,6 +14,7 @@ public class FanInProcessConfiguration<TProcess, TState> : IEntityTypeConfigurat
 {
     public void Configure(EntityTypeBuilder<TProcess> builder)
     {
+        ValidateParameterlessConstructor();
         builder.HasKey(process => process.Id);
         builder.Property(process => process.Id).ValueGeneratedNever();
         // By name, so that reordering the enum doesn't change what the saved rows mean.
@@ -22,5 +25,16 @@ public class FanInProcessConfiguration<TProcess, TState> : IEntityTypeConfigurat
         builder.Property(process => process.IsCompleted);
         // For finding overdue processes.
         builder.HasIndex(process => new { process.IsCompleted, process.AwaitingSince });
+    }
+
+    private static void ValidateParameterlessConstructor()
+    {
+        const BindingFlags AnyAccess = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        if (typeof(TProcess).GetConstructor(AnyAccess, Type.EmptyTypes) is null)
+        {
+            throw new InvalidOperationException(
+                $"'{typeof(TProcess).Name}' needs a parameterless constructor, which can be private. Without one, "
+                + "EF Core runs another constructor on every load, which would publish its first message again.");
+        }
     }
 }

@@ -1,0 +1,127 @@
+using AllAboard.Tests.Integration.Orders;
+using AllAboard.Tests.Integration.Support;
+
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+using Shouldly;
+
+using Xunit;
+
+namespace AllAboard.Tests.Integration;
+
+/// <summary>
+/// Makes the mistakes that would leave a process waiting forever. The classes below run the tests on each database.
+/// </summary>
+public abstract class MisuseTests(IDatabaseServer server)
+{
+    /// <summary>Each mistake, with what its error must say.</summary>
+    public static TheoryData<Mistake, string> Mistakes => new()
+    {
+        { Mistake.NoParticipants, "at least one participant" },
+        { Mistake.BlankParticipant, "participant can't be blank" },
+        { Mistake.RepeatedParticipant, "participant 'one' is repeated" },
+        { Mistake.BlankEntityId, "entity ID can't be blank" },
+        { Mistake.NeitherAwaitNorFinish, "without calling Await or Finish" },
+        { Mistake.AwaitTwice, "more than once" },
+        { Mistake.FinishTwice, "more than once" },
+        { Mistake.AwaitThenFinish, "more than once" },
+        { Mistake.FinishThenAwait, "more than once" },
+        { Mistake.PublishFirst, "Publish before Await or Finish" },
+        { Mistake.NoPublish, "without publishing" },
+    };
+
+    private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [MemberData(nameof(Mistakes))]
+    public async Task A_mistake_at_the_start_is_refused(Mistake mistake, string expectedMessage)
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+
+        var error = await Should.ThrowAsync<Exception>(() =>
+            db.StartAsync(new FaultyProcess(mistake, inTransition: false), new ShopOutbox(), CancellationToken));
+
+        ShouldSay(error, expectedMessage);
+        // Even if the caller carries on and saves.
+        await db.SaveChangesAsync(CancellationToken);
+        (await shop.ReadAsync(reader => reader.Set<FaultyProcess>().CountAsync(CancellationToken))).ShouldBe(0);
+        (await shop.ReadOutboxAsync()).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(Mistakes))]
+    public async Task A_mistake_in_a_transition_is_refused(Mistake mistake, string expectedMessage)
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        var process = new FaultyProcess(mistake, inTransition: true);
+        await using (var scope = shop.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+            await db.StartAsync(process, new ShopOutbox(), CancellationToken);
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        var error = await Should.ThrowAsync<Exception>(() => shop.FaultyHandler.HandleAsync(
+            new FanInCompletion<FaultyState>(process.Id, FaultyState.First, "entity-1", "only"),
+            CancellationToken));
+
+        ShouldSay(error, expectedMessage);
+        var saved = await shop.ReadAsync(db => db.Set<FaultyProcess>().SingleAsync(CancellationToken));
+        saved.State.ShouldBe(FaultyState.First);
+        saved.AwaitedEntityId.ShouldBe("entity-1");
+        saved.RemainingParticipants.ShouldBe(["only"]);
+        saved.IsCompleted.ShouldBeFalse();
+        (await shop.ReadOutboxAsync()).ShouldBe([new FaultyMessage(process.Id)]);
+    }
+
+    [Fact]
+    public void A_process_without_a_parameterless_constructor_is_refused_when_the_model_is_built()
+    {
+        using var db = new UnloadableContext(server);
+
+        var error = Should.Throw<InvalidOperationException>(() => db.Model);
+
+        error.Message.ShouldContain(nameof(UnloadableProcess));
+        error.Message.ShouldContain("parameterless constructor");
+    }
+
+    private static void ShouldSay(Exception error, string expectedMessage)
+    {
+        error.Message.ShouldContain(nameof(FaultyProcess));
+        error.Message.ShouldContain(expectedMessage, Case.Sensitive);
+    }
+
+    /// <summary>EF Core could load it with its only constructor, which would publish again.</summary>
+    private sealed class UnloadableProcess : FanInProcess<FaultyState>
+    {
+        public UnloadableProcess(string name)
+        {
+            Name = name;
+            Await(FaultyState.First, name, ["only"]);
+            Publish(new FaultyMessage(Id));
+        }
+
+        public string Name { get; private set; }
+
+        protected override void OnAllCompleted() => Finish();
+    }
+
+    private sealed class UnloadableContext(IDatabaseServer server) : DbContext
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+            server.Configure(optionsBuilder, "never_created");
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<UnloadableProcess, FaultyState>());
+            server.MapConcurrencyToken(modelBuilder.Entity<UnloadableProcess>());
+        }
+    }
+}
+
+public sealed class SqlServerMisuseTests(SqlServer server) : MisuseTests(server);
+
+public sealed class PostgreSqlMisuseTests(PostgreSqlServer server) : MisuseTests(server);

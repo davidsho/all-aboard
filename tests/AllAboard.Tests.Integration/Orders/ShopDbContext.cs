@@ -21,5 +21,7 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options, IData
         server.MapConcurrencyToken(modelBuilder.Entity<OrderFulfilment>());
         modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<Stocktake, StocktakeState>());
         server.MapConcurrencyToken(modelBuilder.Entity<Stocktake>());
+        modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<FaultyProcess, FaultyState>());
+        server.MapConcurrencyToken(modelBuilder.Entity<FaultyProcess>());
     }
 }

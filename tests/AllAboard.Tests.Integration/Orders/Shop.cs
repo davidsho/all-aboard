@@ -23,6 +23,7 @@ public sealed class Shop : IAsyncDisposable
             .AddScoped(_ => outbox)
             .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
             .AddSingleton<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>()
+            .AddSingleton<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>()
             .BuildServiceProvider(validateScopes: true);
     }
 
@@ -37,6 +38,9 @@ public sealed class Shop : IAsyncDisposable
 
     public FanInHandler<Stocktake, StocktakeState, ShopDbContext> StocktakeHandler =>
         _services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>();
+
+    public FanInHandler<FaultyProcess, FaultyState, ShopDbContext> FaultyHandler =>
+        _services.GetRequiredService<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>();
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
