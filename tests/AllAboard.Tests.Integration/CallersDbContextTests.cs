@@ -4,6 +4,7 @@ using AllAboard.Tests.Integration.Orders;
 using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
 
@@ -69,6 +70,39 @@ public abstract class CallersDbContextTests(IDatabaseServer server)
         counted.ShouldBeTrue();
         await ShouldStillBeWaitingForPaymentsAsync(shop, payments.ProcessId);
         (await shop.ReadReceiptsAsync()).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task One_context_can_start_an_order_and_complete_it(bool saveAfterEachStep)
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderFulfilment, OrderState>>();
+        var order = new OrderFulfilment("order-1", isCollection: false);
+        var warehouse = new FanInCompletion<OrderState>(order.Id, OrderState.Preparing, "order-1", "warehouse");
+
+        await db.StartAsync(order, new ShopOutbox(), CancellationToken);
+        await SaveStepAsync();
+        (await handler.ApplyAsync(db, warehouse, CancellationToken)).ShouldBeTrue();
+        await SaveStepAsync();
+        (await handler.ApplyAsync(db, warehouse, CancellationToken)).ShouldBeFalse();
+        await SaveStepAsync();
+        (await handler.ApplyAsync(db, warehouse with { Participant = "payments" }, CancellationToken)).ShouldBeTrue();
+        await db.SaveChangesAsync(CancellationToken);
+
+        var process = await shop.ReadProcessAsync(order.Id);
+        process.State.ShouldBe(OrderState.Shipping);
+        process.RemainingParticipants.ShouldBe(["carrier", "customs"]);
+        (await shop.ReadOutboxAsync()).ShouldBe([
+            new PrepareOrder(order.Id, OrderState.Preparing, "order-1"),
+            new ShipOrder(order.Id, OrderState.Shipping, process.AwaitedEntityId, "order-1"),
+        ]);
+        shop.Warnings.Messages.ShouldHaveSingleItem().ShouldContain("is not waiting for that participant");
+
+        Task SaveStepAsync() => saveAfterEachStep ? db.SaveChangesAsync(CancellationToken) : Task.CompletedTask;
     }
 
     /// <returns>The completion that the order is waiting for.</returns>

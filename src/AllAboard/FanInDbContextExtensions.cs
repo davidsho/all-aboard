@@ -18,10 +18,23 @@ public static class FanInDbContextExtensions
         db.RequireConcurrencyToken(process);
         process.ValidateMove();
         db.Add(process);
+        await db.AddMessagesAsync(process, outbox, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Passes what the process has published to the outbox, and makes the process ready to move again.</summary>
+    internal static async Task AddMessagesAsync<TState>(
+        this DbContext db,
+        FanInProcess<TState> process,
+        IFanInOutbox outbox,
+        CancellationToken cancellationToken)
+        where TState : struct, Enum
+    {
         foreach (var message in process.PublishedMessages)
         {
             await outbox.AddAsync(db, message, cancellationToken).ConfigureAwait(false);
         }
+
+        process.ForgetMove();
     }
 
     /// <summary>

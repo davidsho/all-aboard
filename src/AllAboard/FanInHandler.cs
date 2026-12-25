@@ -34,8 +34,9 @@ public sealed class FanInHandler<TProcess, TState>
         FanInCompletion<TState> completion,
         CancellationToken cancellationToken = default)
     {
+        // Not a query, which wouldn't find a process that was started with this context but isn't saved yet.
         var process = await db.Set<TProcess>()
-            .SingleOrDefaultAsync(process => process.Id == completion.ProcessId, cancellationToken)
+            .FindAsync([completion.ProcessId], cancellationToken)
             .ConfigureAwait(false);
         var (processId, state, entityId, participant) = completion;
         var counted = false;
@@ -53,11 +54,7 @@ public sealed class FanInHandler<TProcess, TState>
         {
             db.RequireConcurrencyToken(process);
             process.Complete(participant);
-            foreach (var message in process.PublishedMessages)
-            {
-                await _outbox.AddAsync(db, message, cancellationToken).ConfigureAwait(false);
-            }
-
+            await db.AddMessagesAsync(process, _outbox, cancellationToken).ConfigureAwait(false);
             counted = true;
         }
 
