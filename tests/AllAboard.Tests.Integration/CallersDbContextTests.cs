@@ -144,6 +144,30 @@ public abstract class CallersDbContextTests(IDatabaseServer server)
         counted.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task Retrying_a_failed_start_needs_a_new_process()
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        var process = new OrderFulfilment("order-1", isCollection: false);
+        await using (var failedScope = shop.CreateScope())
+        {
+            var failedDb = failedScope.ServiceProvider.GetRequiredService<ShopDbContext>();
+            // The database refuses a row without its required value.
+            failedDb.Add(new Receipt { Participant = null! });
+            await failedDb.StartAsync(process, new ShopOutbox(), CancellationToken);
+            await Should.ThrowAsync<DbUpdateException>(() => failedDb.SaveChangesAsync(CancellationToken));
+        }
+
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            db.StartAsync(process, new ShopOutbox(), CancellationToken));
+        error.Message.ShouldContain("create a new process");
+
+        var processId = await shop.PlaceOrderAsync("order-1");
+        (await shop.ReadOutboxAsync()).ShouldBe([new PrepareOrder(processId, OrderState.Preparing, "order-1")]);
+    }
+
     /// <returns>The completion that the order is waiting for.</returns>
     private static async Task<FanInCompletion<OrderState>> PlaceOrderWaitingForPaymentsAsync(Shop shop)
     {

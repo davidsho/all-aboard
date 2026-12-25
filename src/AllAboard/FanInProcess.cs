@@ -70,7 +70,7 @@ public abstract class FanInProcess<TState>
         {
             throw new InvalidOperationException(
                 $"'{GetType().Name}' was created, or returned from OnAllCompleted, without calling Await or Finish, "
-                + "so it would never move on.");
+                + "so it would never move on. If you are retrying a failed start, create a new process.");
         }
 
         if (!IsCompleted && _publishedMessages.Count == 0)

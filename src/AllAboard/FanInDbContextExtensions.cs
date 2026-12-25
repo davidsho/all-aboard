@@ -8,6 +8,10 @@ public static class FanInDbContextExtensions
     /// Adds a new process and its first messages to <paramref name="db"/>. Nothing is stored until you call
     /// <see cref="DbContext.SaveChangesAsync(CancellationToken)"/>, which can save your own data with them.
     /// </summary>
+    /// <remarks>
+    /// If this or the save throws, retry with a new <see cref="DbContext"/> and a new process. The same process can't be
+    /// started twice.
+    /// </remarks>
     public static async Task StartAsync<TState>(
         this DbContext db,
         FanInProcess<TState> process,

@@ -261,6 +261,7 @@ If another completion saved first, the save throws EF Core's `DbUpdateConcurrenc
 - **The same state and entity can't be awaited twice in one process.** A late duplicate from the first wait would count towards the second. Use a new entity ID for each attempt, such as a picking ID instead of the order ID.
 - **A duplicate and an unknown participant look the same in the log.** The process only keeps who is left. The warning includes the completion and the remaining list.
 - **Use a new `DbContext` for each message, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date could make a valid completion look like a duplicate. Retrying with the context of a failed attempt throws instead of losing the completion.
+- **A process instance can only be started once.** If the save fails, retry with a new `DbContext` and a new process. Starting the same instance again throws.
 - **The outbox must write through the `DbContext` it is given.** One that runs its own SQL would write outside the transaction.
 - **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws if it is missing. That happens when EF Core first builds the model: when you add a migration, or the first time the app uses the `DbContext`.
 - **The library can't tell whether a concurrency token really changes.** It checks only that there is one. A version number that you forget to increase would let completions overwrite each other.
@@ -279,7 +280,7 @@ xUnit tests use the public API, with a sample order process. All of them run on 
 | 4. Overdue | Finds only unfinished processes past the cutoff. A completion doesn't reset the time |
 | 5. Deployments | Start a process, change the list in code, then finish it with the old list. The next state uses the new one |
 
-Also tested: a process from start to finish, starting and completing one with a single `DbContext`, a retry that wrongly uses the same one, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
+Also tested: a process from start to finish, starting and completing one with a single `DbContext`, a retry that wrongly uses the same one, retrying a failed start, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
 
 ## Compared with MassTransit and Wolverine
 
