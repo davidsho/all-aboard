@@ -33,6 +33,16 @@ public abstract class FanInProcess<TState>
     /// <summary>What this instance has published since it was created or loaded, for the outbox.</summary>
     internal IReadOnlyList<object> PublishedMessages => _publishedMessages;
 
+    /// <summary>
+    /// Whether a completion counts. It doesn't if it is a duplicate, is for another state or entity, or comes from a
+    /// participant that isn't expected. Names are compared exactly, including case.
+    /// </summary>
+    internal bool IsWaitingFor(FanInCompletion<TState> completion) =>
+        !IsCompleted
+        && EqualityComparer<TState>.Default.Equals(completion.State, State)
+        && completion.EntityId == AwaitedEntityId
+        && RemainingParticipants.Contains(completion.Participant);
+
     /// <summary>Stops waiting for a participant, and moves on if it was the last one.</summary>
     internal void Complete(string participant)
     {

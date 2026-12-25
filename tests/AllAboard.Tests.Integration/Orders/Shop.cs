@@ -2,6 +2,7 @@ using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Xunit;
 
@@ -16,7 +17,7 @@ public sealed class Shop : IAsyncDisposable
     {
         var database = $"shop_{Guid.NewGuid():N}";
         _services = new ServiceCollection()
-            .AddLogging()
+            .AddLogging(logging => logging.AddProvider(Warnings))
             .AddSingleton(server)
             .AddDbContext<ShopDbContext>(options => server.Configure(options.AddInterceptors(SaveGate), database))
             .AddScoped(_ => outbox)
@@ -27,6 +28,9 @@ public sealed class Shop : IAsyncDisposable
 
     /// <summary>Lets a test make saves overlap.</summary>
     public SaveGate SaveGate { get; } = new();
+
+    /// <summary>What the service has logged as a warning or worse.</summary>
+    public RecordedWarnings Warnings { get; } = new();
 
     public FanInHandler<OrderFulfilment, OrderState, ShopDbContext> OrderHandler =>
         _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
