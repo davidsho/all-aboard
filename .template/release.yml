@@ -1,0 +1,109 @@
+# Checks every commit on main. If its title calls for a new version, publishes that version too.
+# To finish a release that failed, run its failed jobs again. See .github/release for the rules and the steps.
+name: Release
+
+# Only main, never a PR. verify.yml is the part that PRs share, and it can only read.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, so that two merges can't choose the same version. Waiting runs queue up instead of being cancelled.
+concurrency:
+  group: release
+  queue: max
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The version comes from the whole history and its tags.
+          fetch-depth: 0
+      - name: Choose the version
+        id: plan
+        run: |
+          version=$(node .github/release/release.mjs plan)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "${version:-Nothing to release}" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      # Into a file, so that the image that is checked is the one that is published.
+      - name: Build the image
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          docker buildx build . \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$VERSION" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --provenance=false \
+            --output type=oci,dest=image.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar
+          # Its layers are already compressed.
+          compression-level: 0
+          overwrite: true
+
+  check:
+    name: check image (${{ matrix.platform }})
+    needs: [plan, image]
+    strategy:
+      matrix:
+        include:
+          - platform: amd64
+            runner: ubuntu-latest
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - name: Load the image for this platform
+        run: skopeo copy oci-archive:image.tar docker-daemon:release-candidate:check
+      - run: .github/release/project/check-image.sh release-candidate:check "$VERSION"
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+
+  publish:
+    needs: [verify, plan, image, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job that can write anything.
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - run: .github/release/publish.sh "$VERSION" image.tar
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}

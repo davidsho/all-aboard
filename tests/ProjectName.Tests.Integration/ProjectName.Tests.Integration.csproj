@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Keeps the code Reqnroll generates from each feature out of source control. -->
+    <ReqnrollUseIntermediateOutputPathForCodeBehind>true</ReqnrollUseIntermediateOutputPathForCodeBehind>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Reqnroll.xunit.v3" />
+    <PackageReference Include="Shouldly" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ProjectName\ProjectName.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Read by Scenarios/Support/UnusedSteps.cs. -->
+    <None Update="Scenarios\Features\**\*.feature">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- Reqnroll looks for features in bin/ too, and would run the copies above as well. -->
+    <ReqnrollFeatureFile Remove="bin\**" />
+  </ItemGroup>
+</Project>

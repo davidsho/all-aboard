@@ -1,0 +1,37 @@
+name: Verify
+
+on:
+  pull_request:
+  # The release workflow runs this for each commit on main.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# The "Protect main" ruleset requires both jobs by name. If you rename one or give it a matrix, which adds the
+# matrix values to its name, change the ruleset too. Otherwise no PR can merge.
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: ./verify.sh
+
+  container:
+    name: container image and compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the app answers with its version
+        run: .github/release/project/check-image.sh

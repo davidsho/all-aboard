@@ -1,0 +1,25 @@
+# Checks the PR's title, because the squashed commit takes it and it sets the version.
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+# So that after a quick second edit, the last title decides.
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: node .github/release/release.mjs check-title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
