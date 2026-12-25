@@ -1,2 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library works with any EF Core database, so it must not bring one with it, even through another package. -->
+  <Target Name="RefuseDatabaseProviders" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_DatabaseProvider Include="%(ReferencePath.NuGetPackageId)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ReferencePath.NuGetPackageId)', '(?i)SqlServer|SqlClient|Npgsql|Sqlite|MySql|Oracle|Cosmos|InMemory'))" />
+    </ItemGroup>
+    <Error Condition="'@(_DatabaseProvider)' != ''" Text="AllAboard must not reference a database provider: @(_DatabaseProvider->Distinct(), ', ')" />
+  </Target>
 </Project>
