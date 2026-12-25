@@ -105,6 +105,45 @@ public abstract class CallersDbContextTests(IDatabaseServer server)
         Task SaveStepAsync() => saveAfterEachStep ? db.SaveChangesAsync(CancellationToken) : Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task Retrying_with_the_same_context_after_a_rejected_save_is_refused()
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        var processId = await shop.PlaceOrderAsync("order-1");
+        var warehouse = new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", "warehouse");
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderFulfilment, OrderState>>();
+        await handler.ApplyAsync(db, warehouse, CancellationToken);
+        await shop.CompleteAsync(processId, "payments");
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync(CancellationToken));
+
+        var error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            handler.ApplyAsync(db, warehouse, CancellationToken));
+
+        error.Message.ShouldContain(processId.ToString());
+        error.Message.ShouldContain("new DbContext");
+        // It isn't lost, because a new context still counts it.
+        (await shop.ConsumeAsync<OrderFulfilment, OrderState>(warehouse)).ShouldBeTrue();
+        (await shop.ReadProcessAsync(processId)).State.ShouldBe(OrderState.Shipping);
+    }
+
+    [Fact]
+    public async Task A_duplicate_is_still_ignored_if_the_caller_has_changed_its_own_property_of_the_process()
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        var payments = await PlaceOrderWaitingForPaymentsAsync(shop);
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderFulfilment, OrderState>>();
+        var process = await db.Set<OrderFulfilment>().SingleAsync(CancellationToken);
+        db.Entry(process).Property(order => order.OrderId).CurrentValue = "renamed";
+
+        var counted = await handler.ApplyAsync(db, payments with { Participant = "warehouse" }, CancellationToken);
+
+        counted.ShouldBeFalse();
+    }
+
     /// <returns>The completion that the order is waiting for.</returns>
     private static async Task<FanInCompletion<OrderState>> PlaceOrderWaitingForPaymentsAsync(Shop shop)
     {

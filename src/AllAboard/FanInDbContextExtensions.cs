@@ -38,6 +38,26 @@ public static class FanInDbContextExtensions
     }
 
     /// <summary>
+    /// Throws if <paramref name="db"/> loaded the process and holds an unsaved completion for it. That could be left over
+    /// from a failed attempt, which would make the retry look like a duplicate and lose it.
+    /// </summary>
+    internal static void RefuseUnsavedCompletion<TState>(this DbContext db, FanInProcess<TState> process)
+        where TState : struct, Enum
+    {
+        // A completion always changes one of these, and your own changes don't. Neither counts as modified on a process
+        // that was started with this context and isn't saved yet.
+        var entry = db.Entry(process);
+        if (entry.Property(changed => changed.RemainingParticipants).IsModified
+            || entry.Property(changed => changed.AwaitingSince).IsModified)
+        {
+            throw new InvalidOperationException(
+                $"The DbContext holds an unsaved completion for process {process.Id}, so it can't tell whether this "
+                + "one is a duplicate. To retry after an error, use a new DbContext. To apply several completions with "
+                + "one DbContext, save after each.");
+        }
+    }
+
+    /// <summary>
     /// Throws if the mapping of <paramref name="process"/> has no concurrency token. Two completions could then
     /// overwrite each other, and the process would wait forever without an error. This checks only that there is a
     /// token. It can't tell whether the token's value really changes on every update.

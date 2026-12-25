@@ -92,6 +92,7 @@ Some mistakes would leave a process waiting forever without an error, so these t
 - Creating a process, or returning from `OnAllCompleted`, without calling exactly one of `Await` and `Finish`.
 - `Publish` before `Await` or `Finish`. The event would carry the old state, and every reply to it would be stale.
 - `Await` without a `Publish`, because nobody would know to start.
+- Applying a completion that doesn't count while the `DbContext` holds an unsaved one for a process that it loaded. That could be a retry with the context of a failed attempt, which would look like a duplicate.
 - Starting or handling a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
 
 `Await`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAllCompleted`. The base class constructor can't check anything, because EF Core also runs it on every load.
@@ -259,7 +260,7 @@ If another completion saved first, the save throws EF Core's `DbUpdateConcurrenc
 
 - **The same state and entity can't be awaited twice in one process.** A late duplicate from the first wait would count towards the second. Use a new entity ID for each attempt, such as a picking ID instead of the order ID.
 - **A duplicate and an unknown participant look the same in the log.** The process only keeps who is left. The warning includes the completion and the remaining list.
-- **Use a new `DbContext` for each message, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date, or left over from a failed attempt, could make a valid completion look like a duplicate.
+- **Use a new `DbContext` for each message, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date could make a valid completion look like a duplicate. Retrying with the context of a failed attempt throws instead of losing the completion.
 - **The outbox must write through the `DbContext` it is given.** One that runs its own SQL would write outside the transaction.
 - **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws if it is missing. That happens when EF Core first builds the model: when you add a migration, or the first time the app uses the `DbContext`.
 - **The library can't tell whether a concurrency token really changes.** It checks only that there is one. A version number that you forget to increase would let completions overwrite each other.
@@ -278,7 +279,7 @@ xUnit tests use the public API, with a sample order process. All of them run on 
 | 4. Overdue | Finds only unfinished processes past the cutoff. A completion doesn't reset the time |
 | 5. Deployments | Start a process, change the list in code, then finish it with the old list. The next state uses the new one |
 
-Also tested: a process from start to finish, starting and completing one with a single `DbContext`, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
+Also tested: a process from start to finish, starting and completing one with a single `DbContext`, a retry that wrongly uses the same one, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
 
 ## Compared with MassTransit and Wolverine
 
