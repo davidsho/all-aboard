@@ -21,9 +21,9 @@ public sealed class Shop : IAsyncDisposable
             .AddSingleton(server)
             .AddDbContext<ShopDbContext>(options => server.Configure(options.AddInterceptors(SaveGate), database))
             .AddScoped(_ => outbox)
-            .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
-            .AddSingleton<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>()
-            .AddSingleton<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>()
+            .AddScoped<FanInHandler<OrderFulfilment, OrderState>>()
+            .AddScoped<FanInHandler<Stocktake, StocktakeState>>()
+            .AddScoped<FanInHandler<FaultyProcess, FaultyState>>()
             .BuildServiceProvider(validateScopes: true);
     }
 
@@ -32,15 +32,6 @@ public sealed class Shop : IAsyncDisposable
 
     /// <summary>What the service has logged as a warning or worse.</summary>
     public RecordedWarnings Warnings { get; } = new();
-
-    public FanInHandler<OrderFulfilment, OrderState, ShopDbContext> OrderHandler =>
-        _services.GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
-
-    public FanInHandler<Stocktake, StocktakeState, ShopDbContext> StocktakeHandler =>
-        _services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>();
-
-    public FanInHandler<FaultyProcess, FaultyState, ShopDbContext> FaultyHandler =>
-        _services.GetRequiredService<FanInHandler<FaultyProcess, FaultyState, ShopDbContext>>();
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
@@ -91,14 +82,42 @@ public sealed class Shop : IAsyncDisposable
         return process.Id;
     }
 
+    /// <summary>
+    /// Makes one attempt at a completion, as a consumer does: in a scope of its own, with a change of its own if it has
+    /// one, and with one save unless told not to.
+    /// </summary>
+    /// <returns>Whether the completion counted.</returns>
+    public async Task<bool> ConsumeAsync<TProcess, TState>(
+        FanInCompletion<TState> completion,
+        object? ownRow = null,
+        bool save = true)
+        where TProcess : FanInProcess<TState>
+        where TState : struct, Enum
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<TProcess, TState>>();
+        if (ownRow is not null)
+        {
+            db.Add(ownRow);
+        }
+
+        var counted = await handler.ApplyAsync(db, completion, CancellationToken);
+        if (save)
+        {
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        return counted;
+    }
+
     /// <summary>Reports that a participant has completed what the process is waiting for now.</summary>
     /// <returns>The process afterwards.</returns>
     public async Task<OrderFulfilment> CompleteAsync(Guid processId, string participant)
     {
         var process = await ReadProcessAsync(processId);
-        await OrderHandler.HandleAsync(
-            new FanInCompletion<OrderState>(processId, process.State, process.AwaitedEntityId, participant),
-            CancellationToken);
+        await ConsumeAsync<OrderFulfilment, OrderState>(
+            new FanInCompletion<OrderState>(processId, process.State, process.AwaitedEntityId, participant));
         return await ReadProcessAsync(processId);
     }
 
@@ -115,6 +134,13 @@ public sealed class Shop : IAsyncDisposable
             db.Set<OutboxMessage>().OrderBy(message => message.Id).ToListAsync(CancellationToken));
         return [.. rows.Select(row => row.ToMessage())];
     }
+
+    /// <summary>The participant on every stored receipt, in alphabetical order.</summary>
+    public async Task<IReadOnlyList<string>> ReadReceiptsAsync() =>
+        await ReadAsync(db => db.Set<Receipt>()
+            .Select(receipt => receipt.Participant)
+            .OrderBy(participant => participant)
+            .ToListAsync(CancellationToken));
 
     /// <summary>Reads with a context of its own, so that the result comes from the database.</summary>
     public async Task<T> ReadAsync<T>(Func<ShopDbContext, Task<T>> read)

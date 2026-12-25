@@ -65,9 +65,9 @@ public abstract class MisuseTests(IDatabaseServer server)
             await db.SaveChangesAsync(CancellationToken);
         }
 
-        var error = await Should.ThrowAsync<Exception>(() => shop.FaultyHandler.HandleAsync(
-            new FanInCompletion<FaultyState>(process.Id, FaultyState.First, "entity-1", "only"),
-            CancellationToken));
+        var error = await Should.ThrowAsync<Exception>(() =>
+            shop.ConsumeAsync<FaultyProcess, FaultyState>(
+                new FanInCompletion<FaultyState>(process.Id, FaultyState.First, "entity-1", "only")));
 
         ShouldBe(error, expectedType, expectedMessage);
         var saved = await shop.ReadAsync(db => db.Set<FaultyProcess>().SingleAsync(CancellationToken));

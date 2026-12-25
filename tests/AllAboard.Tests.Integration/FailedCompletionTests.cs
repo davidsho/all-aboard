@@ -54,9 +54,9 @@ public abstract class FailedCompletionTests(IDatabaseServer server)
         await using var shop = await Shop.OpenAsync(server);
         var processId = await shop.StartStocktakeAsync("stocktake-1", ["north"], cannotFinish: true);
 
-        var thrown = await Should.ThrowAsync<InvalidOperationException>(() => shop.StocktakeHandler.HandleAsync(
-            new FanInCompletion<StocktakeState>(processId, StocktakeState.Counting, "stocktake-1", "north"),
-            TestContext.Current.CancellationToken));
+        var thrown = await Should.ThrowAsync<InvalidOperationException>(() =>
+            shop.ConsumeAsync<Stocktake, StocktakeState>(
+                new FanInCompletion<StocktakeState>(processId, StocktakeState.Counting, "stocktake-1", "north")));
 
         thrown.Message.ShouldBe("The stocktake cannot finish.");
         var process = await shop.ReadStocktakeAsync(processId);
