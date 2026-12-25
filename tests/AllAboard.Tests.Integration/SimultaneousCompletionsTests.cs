@@ -78,7 +78,7 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
             new FanInCompletion<StocktakeState>(processId, StocktakeState.Counting, "stocktake-1", warehouse),
             maxAttempts: 25)));
 
-        var process = await shop.ReadAsync(db => db.Set<Stocktake>().SingleAsync(CancellationToken));
+        var process = await shop.ReadStocktakeAsync(processId);
         process.RemainingParticipants.ShouldBeEmpty();
         process.IsCompleted.ShouldBeTrue();
         (await shop.ReadOutboxAsync()).ShouldBe([

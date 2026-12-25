@@ -12,14 +12,14 @@ public sealed class Shop : IAsyncDisposable
 {
     private readonly ServiceProvider _services;
 
-    private Shop(IDatabaseServer server)
+    private Shop(IDatabaseServer server, IFanInOutbox outbox)
     {
         var database = $"shop_{Guid.NewGuid():N}";
         _services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(server)
             .AddDbContext<ShopDbContext>(options => server.Configure(options.AddInterceptors(SaveGate), database))
-            .AddScoped<IFanInOutbox, ShopOutbox>()
+            .AddScoped(_ => outbox)
             .AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>()
             .AddSingleton<FanInHandler<Stocktake, StocktakeState, ShopDbContext>>()
             .BuildServiceProvider(validateScopes: true);
@@ -36,9 +36,9 @@ public sealed class Shop : IAsyncDisposable
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
-    public static async Task<Shop> OpenAsync(IDatabaseServer server)
+    public static async Task<Shop> OpenAsync(IDatabaseServer server, IFanInOutbox? outbox = null)
     {
-        var shop = new Shop(server);
+        var shop = new Shop(server, outbox ?? new ShopOutbox());
         await shop.ReadAsync(db => db.Database.EnsureCreatedAsync(CancellationToken));
         return shop;
     }
@@ -70,11 +70,14 @@ public sealed class Shop : IAsyncDisposable
 
     /// <summary>Starts a stocktake that waits for these warehouses.</summary>
     /// <returns>The process ID.</returns>
-    public async Task<Guid> StartStocktakeAsync(string stocktakeId, IReadOnlyCollection<string> warehouses)
+    public async Task<Guid> StartStocktakeAsync(
+        string stocktakeId,
+        IReadOnlyCollection<string> warehouses,
+        bool cannotFinish = false)
     {
         await using var scope = _services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
-        var process = new Stocktake(stocktakeId, warehouses);
+        var process = new Stocktake(stocktakeId, warehouses, cannotFinish);
         await db.StartAsync(process, scope.ServiceProvider.GetRequiredService<IFanInOutbox>(), CancellationToken);
         await db.SaveChangesAsync(CancellationToken);
         return process.Id;
@@ -90,6 +93,9 @@ public sealed class Shop : IAsyncDisposable
             CancellationToken);
         return await ReadProcessAsync(processId);
     }
+
+    public Task<Stocktake> ReadStocktakeAsync(Guid processId) =>
+        ReadAsync(db => db.Set<Stocktake>().SingleAsync(process => process.Id == processId, CancellationToken));
 
     public Task<OrderFulfilment> ReadProcessAsync(Guid processId) =>
         ReadAsync(db => db.Set<OrderFulfilment>().SingleAsync(process => process.Id == processId, CancellationToken));

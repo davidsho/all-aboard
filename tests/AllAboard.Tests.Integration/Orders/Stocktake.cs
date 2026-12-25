@@ -12,18 +12,26 @@ public sealed class Stocktake : FanInProcess<StocktakeState>
     // For EF Core.
     private Stocktake() { }
 
-    public Stocktake(string stocktakeId, IReadOnlyCollection<string> warehouses)
+    public Stocktake(string stocktakeId, IReadOnlyCollection<string> warehouses, bool cannotFinish = false)
     {
         StocktakeId = stocktakeId;
+        CannotFinish = cannotFinish;
         Await(StocktakeState.Counting, stocktakeId, warehouses);
         Publish(new CountStock(Id, State, stocktakeId));
     }
 
     public string StocktakeId { get; private set; } = "";
 
+    /// <summary>Makes the transition throw, once it has changed the process and published.</summary>
+    public bool CannotFinish { get; private set; }
+
     protected override void OnAllCompleted()
     {
         Finish();
         Publish(new StockCounted(Id, StocktakeId));
+        if (CannotFinish)
+        {
+            throw new InvalidOperationException("The stocktake cannot finish.");
+        }
     }
 }
