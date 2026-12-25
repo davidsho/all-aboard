@@ -1,6 +1,7 @@
 using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 using Npgsql;
 
@@ -23,4 +24,7 @@ public sealed class PostgreSqlServer : IDatabaseServer, IAsyncLifetime
     public void Configure(DbContextOptionsBuilder options, string database) =>
         options.UseNpgsql(
             new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = database }.ConnectionString);
+
+    public void MapConcurrencyToken(EntityTypeBuilder entity) =>
+        entity.Property<uint>("Version").IsRowVersion();
 }

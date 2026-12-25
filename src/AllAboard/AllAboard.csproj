@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+  </ItemGroup>
+
   <!-- The library works with any EF Core database, so it must not bring one with it, even through another package. -->
   <Target Name="RefuseDatabaseProviders" AfterTargets="ResolveAssemblyReferences">
     <ItemGroup>
