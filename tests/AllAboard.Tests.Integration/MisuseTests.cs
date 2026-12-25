@@ -23,12 +23,14 @@ public abstract class MisuseTests(IDatabaseServer server)
         { Mistake.BlankParticipant, typeof(ArgumentException), "participant can't be blank" },
         { Mistake.RepeatedParticipant, typeof(ArgumentException), "participant 'one' is repeated" },
         { Mistake.BlankEntityId, typeof(ArgumentException), "entity ID can't be blank" },
-        { Mistake.NeitherAwaitNorFinish, typeof(InvalidOperationException), "without calling Await or Finish" },
+        { Mistake.NeitherAwaitNorFinish, typeof(InvalidOperationException), "without calling Await, AwaitRequest or Finish" },
         { Mistake.AwaitTwice, typeof(InvalidOperationException), "more than once" },
+        { Mistake.AwaitRequestTwice, typeof(InvalidOperationException), "more than once" },
+        { Mistake.AwaitThenAwaitRequest, typeof(InvalidOperationException), "more than once" },
         { Mistake.FinishTwice, typeof(InvalidOperationException), "more than once" },
         { Mistake.AwaitThenFinish, typeof(InvalidOperationException), "more than once" },
         { Mistake.FinishThenAwait, typeof(InvalidOperationException), "more than once" },
-        { Mistake.PublishFirst, typeof(InvalidOperationException), "Publish before Await or Finish" },
+        { Mistake.PublishFirst, typeof(InvalidOperationException), "Publish before Await, AwaitRequest or Finish" },
         { Mistake.NoPublish, typeof(InvalidOperationException), "without publishing" },
     };
 

@@ -66,9 +66,38 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
         (await reader.Set<OutboxMessage>().CountAsync(CancellationToken)).ShouldBe(0);
     }
 
-    private static void ShouldSayWhatToAdd(InvalidOperationException error)
+    [Fact]
+    public async Task Advancing_a_process_is_refused()
     {
-        error.Message.ShouldContain(nameof(Stocktake));
+        await using var services = await OpenAsync();
+        var process = new OrderChange("order-1");
+        process.Decide(OrderChangeDecision.Withdraw);
+        await using (var scope = services.CreateAsyncScope())
+        {
+            // Not with StartAsync, which would refuse it.
+            var db = scope.ServiceProvider.GetRequiredService<UnsafeContext>();
+            db.Add(process);
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        await using var requestScope = services.CreateAsyncScope();
+        var requestDb = requestScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        var handler = requestScope.ServiceProvider.GetRequiredService<FanInHandler<OrderChange, OrderChangeState>>();
+        var error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            handler.AdvanceAsync(requestDb, process.Id, OrderChangeState.Created, CancellationToken));
+
+        ShouldSayWhatToAdd(error, nameof(OrderChange));
+        // Even if the caller carries on and saves.
+        await requestDb.SaveChangesAsync(CancellationToken);
+        await using var readScope = services.CreateAsyncScope();
+        var reader = readScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        (await reader.Set<OrderChange>().SingleAsync(CancellationToken)).IsCompleted.ShouldBeFalse();
+        (await reader.Set<OutboxMessage>().CountAsync(CancellationToken)).ShouldBe(0);
+    }
+
+    private static void ShouldSayWhatToAdd(InvalidOperationException error, string process = nameof(Stocktake))
+    {
+        error.Message.ShouldContain(process);
         error.Message.ShouldContain("concurrency token");
         error.Message.ShouldContain("IsRowVersion()");
     }
@@ -81,6 +110,7 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
             .AddDbContext<UnsafeContext>(options => server.Configure(options, database))
             .AddScoped<IFanInOutbox, ShopOutbox>()
             .AddScoped<FanInHandler<Stocktake, StocktakeState>>()
+            .AddScoped<FanInHandler<OrderChange, OrderChangeState>>()
             .BuildServiceProvider(validateScopes: true);
         await using var scope = services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<UnsafeContext>().Database.EnsureCreatedAsync(CancellationToken);
@@ -93,6 +123,7 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
         {
             modelBuilder.Entity<OutboxMessage>();
             modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<Stocktake, StocktakeState>());
+            modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<OrderChange, OrderChangeState>());
         }
     }
 }
