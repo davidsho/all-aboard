@@ -2,7 +2,7 @@
 
 A small .NET library for one job: a process waits for a known list of participants to finish work on one entity, then moves on exactly once.
 
-It needs .NET 10 and EF Core 10, and has no code for any particular database. Its tests run on SQL Server and PostgreSQL. You bring the database, the concurrency token, the outbox, and a consumer that retries.
+It needs .NET 10 and EF Core 10, and has no code for any particular database. Its tests run on SQL Server and PostgreSQL. You bring the database, the concurrency token, the outbox, and a consumer that saves and retries.
 
 ## The problem
 
@@ -31,7 +31,7 @@ Six public types, in one package:
 |---|---|
 | `FanInProcess<TState>` | Base class for your process. Holds what it is waiting for, and nothing else |
 | `FanInCompletion<TState>` | What a participant reports: process ID, state, entity ID and participant |
-| `FanInHandler<TProcess, TState, TDbContext>` | Applies one completion |
+| `FanInHandler<TProcess, TState>` | Applies one completion to your `DbContext`, which you then save |
 | `IFanInOutbox` | One method, which you implement over your existing outbox |
 | `FanInProcessConfiguration<TProcess, TState>` | EF Core mapping for the base class |
 | `FanInDbContextExtensions` | `StartAsync`, which adds a new process and its first events |
@@ -56,14 +56,15 @@ public abstract class FanInProcess<TState> where TState : struct, Enum
 public sealed record FanInCompletion<TState>(Guid ProcessId, TState State, string EntityId, string Participant)
     where TState : struct, Enum;
 
-public sealed class FanInHandler<TProcess, TState, TDbContext>
+public sealed class FanInHandler<TProcess, TState>
     where TProcess : FanInProcess<TState>
     where TState : struct, Enum
-    where TDbContext : DbContext
 {
-    public FanInHandler(IServiceScopeFactory scopes, ILogger<FanInHandler<TProcess, TState, TDbContext>> logger);
+    public FanInHandler(IFanInOutbox outbox, ILogger<FanInHandler<TProcess, TState>> logger);
 
-    public Task HandleAsync(FanInCompletion<TState> completion, CancellationToken cancellationToken = default);
+    // Returns whether the completion counted. Never saves.
+    public Task<bool> ApplyAsync(DbContext db, FanInCompletion<TState> completion,
+        CancellationToken cancellationToken = default);
 }
 
 public interface IFanInOutbox
@@ -85,12 +86,13 @@ public static class FanInDbContextExtensions
 }
 ```
 
-Some mistakes would leave a process waiting forever without an error, so these throw instead, and nothing is saved:
+Some mistakes would leave a process waiting forever without an error, so these throw instead, before anything is saved:
 
 - `Await` with no participants, a blank or repeated participant, or a blank entity ID.
 - Creating a process, or returning from `OnAllCompleted`, without calling exactly one of `Await` and `Finish`.
 - `Publish` before `Await` or `Finish`. The event would carry the old state, and every reply to it would be stale.
 - `Await` without a `Publish`, because nobody would know to start.
+- Applying a completion that doesn't count while the `DbContext` holds an unsaved one for a process that it loaded. That could be a retry with the context of a failed attempt, which would look like a duplicate.
 - Starting or handling a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
 
 `Await`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAllCompleted`. The base class constructor can't check anything, because EF Core also runs it on every load.
@@ -151,7 +153,7 @@ public sealed class ShopOutbox : IFanInOutbox
 }
 
 services.AddScoped<IFanInOutbox, ShopOutbox>();
-services.AddSingleton<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
+services.AddScoped<FanInHandler<OrderFulfilment, OrderState>>();
 
 // In ShopDbContext.OnModelCreating
 modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<OrderFulfilment, OrderState>());
@@ -160,7 +162,7 @@ modelBuilder.Entity<OrderFulfilment>().Property<byte[]>("RowVersion").IsRowVersi
 
 The last line is your concurrency token, here for SQL Server. On PostgreSQL it would be `Property<uint>("Version").IsRowVersion()`, which uses the built-in `xmin` column. Any EF Core concurrency token works, as long as its value changes on every update.
 
-Start a process in the same save as your own data, then pass it completions from your consumer:
+Start a process in the same save as your own data. Your consumer applies completions the same way:
 
 ```csharp
 // Where you create the order. db (ShopDbContext) and outbox (IFanInOutbox) are injected, from the same scope.
@@ -168,10 +170,18 @@ db.Add(order);
 await db.StartAsync(new OrderFulfilment(order.Id, order.IsCollection), outbox, cancellationToken);
 await db.SaveChangesAsync(cancellationToken);
 
-// In your consumer, with the handler injected. Acknowledge the message only after this returns, and retry if it throws.
-await handler.HandleAsync(
+// In your consumer, with db and handler injected from a scope that is new for every attempt.
+var counted = await handler.ApplyAsync(
+    db,
     new FanInCompletion<OrderState>(message.ProcessId, message.State, message.EntityId, "warehouse"),
     cancellationToken);
+if (counted)
+{
+    db.Add(new Picking(message.EntityId)); // Your own changes, if you have any.
+}
+
+await db.SaveChangesAsync(cancellationToken);
+// Acknowledge the message only now. If anything above throws, retry all of it in a new scope.
 ```
 
 ## Data model
@@ -212,12 +222,14 @@ sequenceDiagram
 
 For each completion, the handler:
 
-1. Opens a new DI scope, so that every attempt has a fresh `DbContext` and outbox, and loads the process.
-2. Logs a warning and stops if the process is missing or finished, the state or entity differs, or the participant isn't in the remaining list.
+1. Finds the process with your `DbContext`, including one that you started with it but haven't saved.
+2. Logs a warning and returns `false` if the process is missing or finished, the state or entity differs, or the participant isn't in the remaining list.
 3. Removes the participant. If none remain, calls `OnAllCompleted`.
-4. Passes any published events to the outbox and calls `SaveChangesAsync` once. That one save is the transaction.
+4. Passes any published events to the outbox and returns `true`.
 
-It makes one attempt, and any error goes to your consumer. If another completion saved first, that error is EF Core's `DbUpdateConcurrencyException`. The retry loads the new state and carries on from there.
+It never saves. Your consumer calls `SaveChangesAsync` once, and that one save is the transaction, including any changes of your own.
+
+If another completion saved first, the save throws EF Core's `DbUpdateConcurrencyException`, and none of it is stored. **Retry the whole consumer with a new `DbContext`**, which loads the new state and carries on from there. The old one still holds the failed attempt. There is no retry helper, because a retry must also repeat your own changes.
 
 **Your consumer must allow at least as many attempts as there are participants.** Each participant that saves first can cause one rejection, so when 5 finish together, the last may need 5 attempts. That is the minimum, and it assumes that only completions change the row. Your own writes to it can cause rejections too, so allow a few more. These rejections are normal, not a sign of a fault. Handling one process's completions one at a time, such as by using the process ID as the Kafka message key, mostly avoids them.
 
@@ -236,8 +248,9 @@ It makes one attempt, and any error goes to your consumer. If another completion
 | A participant's name is wrong or misspelt | Logged and ignored. The process keeps waiting, and the overdue query shows the name it expects |
 | The last two complete at once | One save wins and the other is rejected. Your consumer retries it, and it is now the last one, so it advances the process |
 | Your consumer runs out of retries | The completion goes to your dead-letter queue and the process waits. Replay it |
-| The save fails or the service stops before it commits | Neither the state nor the events are saved. Your consumer redelivers |
-| `OnAllCompleted` throws | Nothing is saved, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
+| The save fails or the service stops before it commits | Neither the state, the events nor your own changes are saved. The message is delivered again |
+| Your consumer never saves | Nothing is stored, and the process keeps waiting |
+| `OnAllCompleted` throws | Don't save. Nothing is stored, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
 | A participant fails or its completion is lost | The process waits. Find it with the overdue query, then publish the completion again |
 | A deployment adds a participant | Processes already waiting ignore it, and log its completions |
 | A deployment removes a participant | Processes already waiting still need it. Keep it running until no row lists it |
@@ -247,6 +260,8 @@ It makes one attempt, and any error goes to your consumer. If another completion
 
 - **The same state and entity can't be awaited twice in one process.** A late duplicate from the first wait would count towards the second. Use a new entity ID for each attempt, such as a picking ID instead of the order ID.
 - **A duplicate and an unknown participant look the same in the log.** The process only keeps who is left. The warning includes the completion and the remaining list.
+- **Use a new `DbContext` for each message, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date could make a valid completion look like a duplicate. Retrying with the context of a failed attempt throws instead of losing the completion.
+- **A process instance can only be started once.** If the save fails, retry with a new `DbContext` and a new process. Starting the same instance again throws.
 - **The outbox must write through the `DbContext` it is given.** One that runs its own SQL would write outside the transaction.
 - **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws if it is missing. That happens when EF Core first builds the model: when you add a migration, or the first time the app uses the `DbContext`.
 - **The library can't tell whether a concurrency token really changes.** It checks only that there is one. A version number that you forget to increase would let completions overwrite each other.
@@ -261,11 +276,11 @@ xUnit tests use the public API, with a sample order process. All of them run on 
 |---|---|
 | 1. Ignored completions | Duplicate, earlier state, wrong entity, unknown participant, unknown process and finished process. Each changes nothing, adds no event and logs one warning |
 | 2. Advances once | Hold two completions until both have loaded the process, then release them: one throws `DbUpdateConcurrencyException`, and its retry advances the process with one event. Repeat with 25 at once, allowing 25 attempts each. On SQL Server, run both with `READ_COMMITTED_SNAPSHOT` on and off, because it changes how reads and writes block each other |
-| 3. Commits together | Make the outbox, and then the save, fail: neither the state nor an event is saved. A rejected save leaves no event behind |
+| 3. Commits together | Make the outbox, and then the save, fail: neither the state, an event nor the consumer's own row is saved. The same is true if the consumer never saves, or its save is rejected |
 | 4. Overdue | Finds only unfinished processes past the cutoff. A completion doesn't reset the time |
 | 5. Deployments | Start a process, change the list in code, then finish it with the old list. The next state uses the new one |
 
-Also tested: a process from start to finish, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
+Also tested: a process from start to finish, starting and completing one with a single `DbContext`, a retry that wrongly uses the same one, retrying a failed start, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
 
 ## Compared with MassTransit and Wolverine
 

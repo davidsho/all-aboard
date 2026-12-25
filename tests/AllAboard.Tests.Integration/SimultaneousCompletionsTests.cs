@@ -2,7 +2,6 @@ using AllAboard.Tests.Integration.Orders;
 using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
 
@@ -16,15 +15,13 @@ namespace AllAboard.Tests.Integration;
 /// </summary>
 public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
 {
-    private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
-
     [Fact]
     public async Task Only_one_of_two_last_completions_is_saved()
     {
         await using var shop = await OpenShopAsync();
         var processId = await shop.PlaceOrderAsync("order-1");
 
-        var rejected = await CompleteBothAtOnceAsync(shop, processId, shop.OrderHandler);
+        var rejected = await CompleteBothAtOnceAsync(shop, processId);
 
         var process = await shop.ReadProcessAsync(processId);
         process.State.ShouldBe(OrderState.Preparing);
@@ -32,6 +29,8 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
         process.RemainingParticipants.ShouldBe([rejected.Participant]);
         process.IsCompleted.ShouldBeFalse();
         (await shop.ReadOutboxAsync()).ShouldBe([new PrepareOrder(processId, OrderState.Preparing, "order-1")]);
+        var saved = rejected.Participant == "payments" ? "warehouse" : "payments";
+        (await shop.ReadReceiptsAsync()).ShouldBe([saved]);
     }
 
     [Fact]
@@ -39,29 +38,12 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
     {
         await using var shop = await OpenShopAsync();
         var processId = await shop.PlaceOrderAsync("order-1");
-        var rejected = await CompleteBothAtOnceAsync(shop, processId, shop.OrderHandler);
+        var rejected = await CompleteBothAtOnceAsync(shop, processId);
 
-        await shop.OrderHandler.HandleAsync(rejected, CancellationToken);
-
-        await ShouldHaveShippedOnceAsync(shop, processId);
-    }
-
-    [Fact]
-    public async Task The_retry_can_use_the_same_scope()
-    {
-        await using var shop = await OpenShopAsync();
-        var processId = await shop.PlaceOrderAsync("order-1");
-        await using var scope = shop.CreateScope();
-        // The consumer's own context keeps the process as it was before the other completion.
-        await scope.ServiceProvider.GetRequiredService<ShopDbContext>().Set<OrderFulfilment>()
-            .SingleAsync(process => process.Id == processId, CancellationToken);
-        var handler = scope.ServiceProvider
-            .GetRequiredService<FanInHandler<OrderFulfilment, OrderState, ShopDbContext>>();
-
-        var rejected = await CompleteBothAtOnceAsync(shop, processId, handler);
-        await handler.HandleAsync(rejected, CancellationToken);
+        (await ConsumeWithReceiptAsync(shop, rejected)).ShouldBeTrue();
 
         await ShouldHaveShippedOnceAsync(shop, processId);
+        (await shop.ReadReceiptsAsync()).ShouldBe(["payments", "warehouse"]);
     }
 
     [Fact]
@@ -101,21 +83,25 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
     /// <returns>The completion that was rejected.</returns>
     private static async Task<FanInCompletion<OrderState>> CompleteBothAtOnceAsync(
         Shop shop,
-        Guid processId,
-        FanInHandler<OrderFulfilment, OrderState, ShopDbContext> handler)
+        Guid processId)
     {
         var warehouse = new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", "warehouse");
         var payments = warehouse with { Participant = "payments" };
 
         shop.SaveGate.HoldNext(2);
         var errors = await Task.WhenAll(
-            Record.ExceptionAsync(() => handler.HandleAsync(warehouse, CancellationToken)).AsTask(),
-            Record.ExceptionAsync(() => handler.HandleAsync(payments, CancellationToken)).AsTask());
+            Record.ExceptionAsync(() => ConsumeWithReceiptAsync(shop, warehouse)).AsTask(),
+            Record.ExceptionAsync(() => ConsumeWithReceiptAsync(shop, payments)).AsTask());
 
         errors.Where(error => error is not null).ShouldHaveSingleItem()
             .ShouldBeOfType<DbUpdateConcurrencyException>();
         return errors[0] is null ? payments : warehouse;
     }
+
+    private static Task<bool> ConsumeWithReceiptAsync(Shop shop, FanInCompletion<OrderState> completion) =>
+        shop.ConsumeAsync<OrderFulfilment, OrderState>(
+            completion,
+            new Receipt { Participant = completion.Participant });
 
     private static async Task ShouldHaveShippedOnceAsync(Shop shop, Guid processId)
     {
@@ -139,7 +125,7 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
         {
             try
             {
-                await shop.StocktakeHandler.HandleAsync(completion, CancellationToken);
+                await shop.ConsumeAsync<Stocktake, StocktakeState>(completion);
                 saved = true;
             }
             catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)

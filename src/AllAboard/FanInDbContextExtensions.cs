@@ -8,6 +8,10 @@ public static class FanInDbContextExtensions
     /// Adds a new process and its first messages to <paramref name="db"/>. Nothing is stored until you call
     /// <see cref="DbContext.SaveChangesAsync(CancellationToken)"/>, which can save your own data with them.
     /// </summary>
+    /// <remarks>
+    /// If this or the save throws, retry with a new <see cref="DbContext"/> and a new process. The same process can't be
+    /// started twice.
+    /// </remarks>
     public static async Task StartAsync<TState>(
         this DbContext db,
         FanInProcess<TState> process,
@@ -18,9 +22,42 @@ public static class FanInDbContextExtensions
         db.RequireConcurrencyToken(process);
         process.ValidateMove();
         db.Add(process);
+        await db.AddMessagesAsync(process, outbox, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Passes what the process has published to the outbox, and makes the process ready to move again.</summary>
+    internal static async Task AddMessagesAsync<TState>(
+        this DbContext db,
+        FanInProcess<TState> process,
+        IFanInOutbox outbox,
+        CancellationToken cancellationToken)
+        where TState : struct, Enum
+    {
         foreach (var message in process.PublishedMessages)
         {
             await outbox.AddAsync(db, message, cancellationToken).ConfigureAwait(false);
+        }
+
+        process.ForgetMove();
+    }
+
+    /// <summary>
+    /// Throws if <paramref name="db"/> loaded the process and holds an unsaved completion for it. That could be left over
+    /// from a failed attempt, which would make the retry look like a duplicate and lose it.
+    /// </summary>
+    internal static void RefuseUnsavedCompletion<TState>(this DbContext db, FanInProcess<TState> process)
+        where TState : struct, Enum
+    {
+        // A completion always changes one of these, and your own changes don't. Neither counts as modified on a process
+        // that was started with this context and isn't saved yet.
+        var entry = db.Entry(process);
+        if (entry.Property(changed => changed.RemainingParticipants).IsModified
+            || entry.Property(changed => changed.AwaitingSince).IsModified)
+        {
+            throw new InvalidOperationException(
+                $"The DbContext holds an unsaved completion for process {process.Id}, so it can't tell whether this "
+                + "one is a duplicate. To retry after an error, use a new DbContext. To apply several completions with "
+                + "one DbContext, save after each.");
         }
     }
 

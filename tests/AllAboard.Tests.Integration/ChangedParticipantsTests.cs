@@ -126,7 +126,7 @@ public abstract class ChangedParticipantsTests(IDatabaseServer server)
                 .AddSingleton(server)
                 .AddDbContext<OrderContext<TOrder>>(options => server.Configure(options, database))
                 .AddScoped<IFanInOutbox, ShopOutbox>()
-                .AddSingleton<FanInHandler<TOrder, OrderState, OrderContext<TOrder>>>()
+                .AddScoped<FanInHandler<TOrder, OrderState>>()
                 .BuildServiceProvider(validateScopes: true);
 
         public RecordedWarnings Warnings { get; } = new();
@@ -146,9 +146,16 @@ public abstract class ChangedParticipantsTests(IDatabaseServer server)
         /// <returns>The process afterwards.</returns>
         public async Task<TOrder> CompletePreparingAsync(Guid processId, string orderId, string participant)
         {
-            await _services.GetRequiredService<FanInHandler<TOrder, OrderState, OrderContext<TOrder>>>().HandleAsync(
-                new FanInCompletion<OrderState>(processId, OrderState.Preparing, orderId, participant),
-                CancellationToken);
+            await using (var consumerScope = _services.CreateAsyncScope())
+            {
+                var db = consumerScope.ServiceProvider.GetRequiredService<OrderContext<TOrder>>();
+                await consumerScope.ServiceProvider.GetRequiredService<FanInHandler<TOrder, OrderState>>().ApplyAsync(
+                    db,
+                    new FanInCompletion<OrderState>(processId, OrderState.Preparing, orderId, participant),
+                    CancellationToken);
+                await db.SaveChangesAsync(CancellationToken);
+            }
+
             await using var scope = _services.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<OrderContext<TOrder>>().Set<TOrder>()
                 .SingleAsync(process => process.Id == processId, CancellationToken);

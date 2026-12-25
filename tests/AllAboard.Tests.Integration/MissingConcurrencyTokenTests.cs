@@ -47,12 +47,17 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
             await db.SaveChangesAsync(CancellationToken);
         }
 
-        var handler = services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, UnsafeContext>>();
-        var error = await Should.ThrowAsync<InvalidOperationException>(() => handler.HandleAsync(
+        await using var consumerScope = services.CreateAsyncScope();
+        var consumerDb = consumerScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        var handler = consumerScope.ServiceProvider.GetRequiredService<FanInHandler<Stocktake, StocktakeState>>();
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => handler.ApplyAsync(
+            consumerDb,
             new FanInCompletion<StocktakeState>(process.Id, StocktakeState.Counting, "stocktake-1", "north"),
             CancellationToken));
 
         ShouldSayWhatToAdd(error);
+        // Even if the caller carries on and saves.
+        await consumerDb.SaveChangesAsync(CancellationToken);
         await using var readScope = services.CreateAsyncScope();
         var reader = readScope.ServiceProvider.GetRequiredService<UnsafeContext>();
         var saved = await reader.Set<Stocktake>().SingleAsync(CancellationToken);
@@ -75,7 +80,7 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
             .AddLogging()
             .AddDbContext<UnsafeContext>(options => server.Configure(options, database))
             .AddScoped<IFanInOutbox, ShopOutbox>()
-            .AddSingleton<FanInHandler<Stocktake, StocktakeState, UnsafeContext>>()
+            .AddScoped<FanInHandler<Stocktake, StocktakeState>>()
             .BuildServiceProvider(validateScopes: true);
         await using var scope = services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<UnsafeContext>().Database.EnsureCreatedAsync(CancellationToken);

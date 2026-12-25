@@ -79,7 +79,7 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         var completion = new FanInCompletion<OrderState>(
             Guid.CreateVersion7(), OrderState.Preparing, "order-1", "warehouse");
 
-        await shop.OrderHandler.HandleAsync(completion, TestContext.Current.CancellationToken);
+        (await shop.ConsumeAsync<OrderFulfilment, OrderState>(completion)).ShouldBeFalse();
 
         (await shop.ReadOutboxAsync()).ShouldBeEmpty();
         ShouldHaveWarnedOnceAbout(shop, completion).ShouldContain("does not exist");
@@ -110,7 +110,7 @@ public abstract class IgnoredCompletionTests(IDatabaseServer server)
         var outboxBefore = await shop.ReadOutboxAsync();
         shop.Warnings.Messages.ShouldBeEmpty();
 
-        await shop.OrderHandler.HandleAsync(completion, TestContext.Current.CancellationToken);
+        (await shop.ConsumeAsync<OrderFulfilment, OrderState>(completion)).ShouldBeFalse();
 
         var after = await shop.ReadProcessAsync(completion.ProcessId);
         after.ShouldBeEquivalentTo(before);

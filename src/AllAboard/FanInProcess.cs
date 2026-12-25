@@ -13,7 +13,7 @@ public abstract class FanInProcess<TState>
 {
     private readonly List<object> _publishedMessages = [];
 
-    // Whether this instance has called Await or Finish since it was created or loaded.
+    // Whether this instance has called Await or Finish since it was created or loaded, or since ForgetMove.
     private bool _hasMoved;
 
     public Guid Id { get; private set; } = Guid.CreateVersion7();
@@ -33,7 +33,7 @@ public abstract class FanInProcess<TState>
     /// <summary>Whether the process is finished. The other properties keep their last values.</summary>
     public bool IsCompleted { get; private set; }
 
-    /// <summary>What this instance has published since it was created or loaded, for the outbox.</summary>
+    /// <summary>What this instance has published but not yet passed to the outbox.</summary>
     internal IReadOnlyList<object> PublishedMessages => _publishedMessages;
 
     /// <summary>
@@ -70,7 +70,7 @@ public abstract class FanInProcess<TState>
         {
             throw new InvalidOperationException(
                 $"'{GetType().Name}' was created, or returned from OnAllCompleted, without calling Await or Finish, "
-                + "so it would never move on.");
+                + "so it would never move on. If you are retrying a failed start, create a new process.");
         }
 
         if (!IsCompleted && _publishedMessages.Count == 0)
@@ -79,6 +79,16 @@ public abstract class FanInProcess<TState>
                 $"'{GetType().Name}' called Await without publishing anything, so its participants would not know "
                 + "to start. Call Publish after Await.");
         }
+    }
+
+    /// <summary>
+    /// Forgets the last move and what it published, once the outbox has it. The same instance can then move again
+    /// without publishing anything twice.
+    /// </summary>
+    internal void ForgetMove()
+    {
+        _hasMoved = false;
+        _publishedMessages.Clear();
     }
 
     /// <summary>
