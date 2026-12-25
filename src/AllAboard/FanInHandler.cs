@@ -33,6 +33,7 @@ public sealed class FanInHandler<TProcess, TState, TDbContext>
         var process = await db.Set<TProcess>()
             .SingleAsync(process => process.Id == completion.ProcessId, cancellationToken)
             .ConfigureAwait(false);
+        db.RequireConcurrencyToken(process);
         process.Complete(completion.Participant);
         foreach (var message in process.PublishedMessages)
         {

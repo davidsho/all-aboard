@@ -1,0 +1,98 @@
+using AllAboard.Tests.Integration.Orders;
+using AllAboard.Tests.Integration.Support;
+
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+using Shouldly;
+
+using Xunit;
+
+namespace AllAboard.Tests.Integration;
+
+/// <summary>
+/// Uses a process whose mapping has no concurrency token. The classes below run the tests on each database.
+/// </summary>
+public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
+{
+    private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Starting_a_process_is_refused()
+    {
+        await using var services = await OpenAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<UnsafeContext>();
+
+        var error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            db.StartAsync(new Stocktake("stocktake-1", ["north"]), new ShopOutbox(), CancellationToken));
+
+        ShouldSayWhatToAdd(error);
+        // Even if the caller carries on and saves.
+        await db.SaveChangesAsync(CancellationToken);
+        (await db.Set<Stocktake>().CountAsync(CancellationToken)).ShouldBe(0);
+        (await db.Set<OutboxMessage>().CountAsync(CancellationToken)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Handling_a_completion_is_refused()
+    {
+        await using var services = await OpenAsync();
+        var process = new Stocktake("stocktake-1", ["north"]);
+        await using (var scope = services.CreateAsyncScope())
+        {
+            // Not with StartAsync, which would refuse it.
+            var db = scope.ServiceProvider.GetRequiredService<UnsafeContext>();
+            db.Add(process);
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        var handler = services.GetRequiredService<FanInHandler<Stocktake, StocktakeState, UnsafeContext>>();
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => handler.HandleAsync(
+            new FanInCompletion<StocktakeState>(process.Id, StocktakeState.Counting, "stocktake-1", "north"),
+            CancellationToken));
+
+        ShouldSayWhatToAdd(error);
+        await using var readScope = services.CreateAsyncScope();
+        var reader = readScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        var saved = await reader.Set<Stocktake>().SingleAsync(CancellationToken);
+        saved.RemainingParticipants.ShouldBe(["north"]);
+        saved.IsCompleted.ShouldBeFalse();
+        (await reader.Set<OutboxMessage>().CountAsync(CancellationToken)).ShouldBe(0);
+    }
+
+    private static void ShouldSayWhatToAdd(InvalidOperationException error)
+    {
+        error.Message.ShouldContain(nameof(Stocktake));
+        error.Message.ShouldContain("concurrency token");
+        error.Message.ShouldContain("IsRowVersion()");
+    }
+
+    private async Task<ServiceProvider> OpenAsync()
+    {
+        var database = $"unsafe_{Guid.NewGuid():N}";
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddDbContext<UnsafeContext>(options => server.Configure(options, database))
+            .AddScoped<IFanInOutbox, ShopOutbox>()
+            .AddSingleton<FanInHandler<Stocktake, StocktakeState, UnsafeContext>>()
+            .BuildServiceProvider(validateScopes: true);
+        await using var scope = services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<UnsafeContext>().Database.EnsureCreatedAsync(CancellationToken);
+        return services;
+    }
+
+    private sealed class UnsafeContext(DbContextOptions<UnsafeContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<OutboxMessage>();
+            modelBuilder.ApplyConfiguration(new FanInProcessConfiguration<Stocktake, StocktakeState>());
+        }
+    }
+}
+
+public sealed class SqlServerMissingConcurrencyTokenTests(SqlServer server) : MissingConcurrencyTokenTests(server);
+
+public sealed class PostgreSqlMissingConcurrencyTokenTests(PostgreSqlServer server)
+    : MissingConcurrencyTokenTests(server);
