@@ -51,7 +51,7 @@ public static class FanInDbContextExtensions
         // A completion or request that counts always changes one of these, and your own changes don't. None of them counts
         // as modified on a process that was started with this context and isn't saved yet.
         var entry = db.Entry(process);
-        if (process.IsMovingOn
+        if (process.HasUnfinishedMove
             || entry.Property(changed => changed.RemainingParticipants).IsModified
             || entry.Property(changed => changed.AwaitingSince).IsModified
             || entry.Property(changed => changed.IsCompleted).IsModified)

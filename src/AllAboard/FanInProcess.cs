@@ -18,10 +18,10 @@ public abstract class FanInProcess<TState>
     private bool _hasMoved;
 
     /// <summary>
-    /// Whether this instance has begun to move on, but the outbox doesn't have everything yet. If an attempt fails, this
-    /// stays true.
+    /// Whether OnAdvance has started, but the outbox doesn't have everything that it published yet. Stays true if either
+    /// throws, which is the only sign of a failed attempt when OnAdvance throws before it changes anything.
     /// </summary>
-    internal bool IsMovingOn { get; private set; }
+    internal bool HasUnfinishedMove { get; private set; }
 
     public Guid Id { get; private set; } = Guid.CreateVersion7();
 
@@ -80,7 +80,7 @@ public abstract class FanInProcess<TState>
     /// <summary>Decides what happens next, once nothing is outstanding.</summary>
     internal void MoveOn()
     {
-        IsMovingOn = true;
+        HasUnfinishedMove = true;
         OnAdvance();
         ValidateMove();
     }
@@ -112,7 +112,7 @@ public abstract class FanInProcess<TState>
     internal void ForgetMove()
     {
         _hasMoved = false;
-        IsMovingOn = false;
+        HasUnfinishedMove = false;
         _publishedMessages.Clear();
     }
 
