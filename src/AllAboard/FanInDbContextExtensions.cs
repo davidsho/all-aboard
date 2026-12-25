@@ -25,7 +25,8 @@ public static class FanInDbContextExtensions
 
     /// <summary>
     /// Throws if the mapping of <paramref name="process"/> has no concurrency token. Two completions could then
-    /// overwrite each other, and the process would wait forever without an error.
+    /// overwrite each other, and the process would wait forever without an error. This checks only that there is a
+    /// token. It can't tell whether the token's value really changes on every update.
     /// </summary>
     internal static void RequireConcurrencyToken(this DbContext db, object process)
     {
