@@ -42,7 +42,7 @@ public sealed class FaultyProcess : FanInProcess<FaultyState>
 
     public Mistake Mistake { get; private set; }
 
-    protected override void OnAllCompleted() => Make(Mistake);
+    protected override void OnAdvance() => Make(Mistake);
 
     private void Make(Mistake mistake)
     {

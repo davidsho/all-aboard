@@ -25,7 +25,7 @@ public sealed class OrderFulfilment : FanInProcess<OrderState>
     public string OrderId { get; private set; } = "";
     public bool IsCollection { get; private set; }
 
-    protected override void OnAllCompleted()
+    protected override void OnAdvance()
     {
         if (State == OrderState.Preparing && !IsCollection)
         {

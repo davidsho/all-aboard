@@ -56,7 +56,7 @@ public abstract class FanInProcess<TState>
         RemainingParticipants = [.. RemainingParticipants.Where(remaining => remaining != participant)];
         if (RemainingParticipants.Count == 0)
         {
-            OnAllCompleted();
+            OnAdvance();
             ValidateMove();
         }
     }
@@ -69,7 +69,7 @@ public abstract class FanInProcess<TState>
         if (!_hasMoved)
         {
             throw new InvalidOperationException(
-                $"'{GetType().Name}' was created, or returned from OnAllCompleted, without calling Await or Finish, "
+                $"'{GetType().Name}' was created, or returned from OnAdvance, without calling Await or Finish, "
                 + "so it would never move on. If you are retrying a failed start, create a new process.");
         }
 
@@ -96,7 +96,7 @@ public abstract class FanInProcess<TState>
     /// <see cref="Finish"/>, then <see cref="Publish"/>. It runs again if a completion is retried, so it must do
     /// nothing else.
     /// </summary>
-    protected abstract void OnAllCompleted();
+    protected abstract void OnAdvance();
 
     /// <summary>Enters a state and waits for every participant to complete it.</summary>
     /// <param name="state">The state to enter.</param>
@@ -178,7 +178,7 @@ public abstract class FanInProcess<TState>
         {
             throw new InvalidOperationException(
                 $"'{GetType().Name}' called Await or Finish more than once. It must call one of them, once, when it "
-                + "is created, and again each time OnAllCompleted runs.");
+                + "is created, and again each time OnAdvance runs.");
         }
     }
 }

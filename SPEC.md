@@ -46,7 +46,7 @@ public abstract class FanInProcess<TState> where TState : struct, Enum
     public DateTimeOffset AwaitingSince { get; }
     public bool IsCompleted { get; }
 
-    protected abstract void OnAllCompleted();
+    protected abstract void OnAdvance();
 
     protected void Await(TState state, string entityId, IReadOnlyCollection<string> participants);
     protected void Finish();
@@ -89,13 +89,13 @@ public static class FanInDbContextExtensions
 Some mistakes would leave a process waiting forever without an error, so these throw instead, before anything is saved:
 
 - `Await` with no participants, a blank or repeated participant, or a blank entity ID.
-- Creating a process, or returning from `OnAllCompleted`, without calling exactly one of `Await` and `Finish`.
+- Creating a process, or returning from `OnAdvance`, without calling exactly one of `Await` and `Finish`.
 - `Publish` before `Await` or `Finish`. The event would carry the old state, and every reply to it would be stale.
 - `Await` without a `Publish`, because nobody would know to start.
 - Applying a completion that doesn't count while the `DbContext` holds an unsaved one for a process that it loaded. That could be a retry with the context of a failed attempt, which would look like a duplicate.
 - Starting or handling a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
 
-`Await`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAllCompleted`. The base class constructor can't check anything, because EF Core also runs it on every load.
+`Await`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAdvance`. The base class constructor can't check anything, because EF Core also runs it on every load.
 
 ### Example: order fulfilment
 
@@ -120,7 +120,7 @@ public sealed class OrderFulfilment : FanInProcess<OrderState>
     public string OrderId { get; private set; } = "";
     public bool IsCollection { get; private set; }
 
-    protected override void OnAllCompleted()
+    protected override void OnAdvance()
     {
         if (State == OrderState.Preparing && !IsCollection)
         {
@@ -137,7 +137,7 @@ public sealed class OrderFulfilment : FanInProcess<OrderState>
 }
 ```
 
-`OnAllCompleted` runs again if your consumer retries, so it must only change the process and publish. It is synchronous to discourage anything else.
+`OnAdvance` runs again if your consumer retries, so it must only change the process and publish. It is synchronous to discourage anything else.
 
 Set-up is an outbox adapter, two registrations and the mapping:
 
@@ -224,7 +224,7 @@ For each completion, the handler:
 
 1. Finds the process with your `DbContext`, including one that you started with it but haven't saved.
 2. Logs a warning and returns `false` if the process is missing or finished, the state or entity differs, or the participant isn't in the remaining list.
-3. Removes the participant. If none remain, calls `OnAllCompleted`.
+3. Removes the participant. If none remain, calls `OnAdvance`.
 4. Passes any published events to the outbox and returns `true`.
 
 It never saves. Your consumer calls `SaveChangesAsync` once, and that one save is the transaction, including any changes of your own.
@@ -250,7 +250,7 @@ If another completion saved first, the save throws EF Core's `DbUpdateConcurrenc
 | Your consumer runs out of retries | The completion goes to your dead-letter queue and the process waits. Replay it |
 | The save fails or the service stops before it commits | Neither the state, the events nor your own changes are saved. The message is delivered again |
 | Your consumer never saves | Nothing is stored, and the process keeps waiting |
-| `OnAllCompleted` throws | Don't save. Nothing is stored, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
+| `OnAdvance` throws | Don't save. Nothing is stored, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
 | A participant fails or its completion is lost | The process waits. Find it with the overdue query, then publish the completion again |
 | A deployment adds a participant | Processes already waiting ignore it, and log its completions |
 | A deployment removes a participant | Processes already waiting still need it. Keep it running until no row lists it |

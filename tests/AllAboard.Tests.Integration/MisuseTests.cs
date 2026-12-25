@@ -108,7 +108,7 @@ public abstract class MisuseTests(IDatabaseServer server)
 
         public string Name { get; private set; }
 
-        protected override void OnAllCompleted() => Finish();
+        protected override void OnAdvance() => Finish();
     }
 
     private sealed class UnloadableContext(IDatabaseServer server) : DbContext

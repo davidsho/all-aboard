@@ -25,7 +25,7 @@ public sealed class Stocktake : FanInProcess<StocktakeState>
     /// <summary>Makes the transition throw, once it has changed the process and published.</summary>
     public bool CannotFinish { get; private set; }
 
-    protected override void OnAllCompleted()
+    protected override void OnAdvance()
     {
         Finish();
         Publish(new StockCounted(Id, StocktakeId));
