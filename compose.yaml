@@ -1,7 +1,0 @@
-# The app on its own, for trying it out. Add the servers it needs here.
-services:
-  app:
-    build: .
-    # Only this machine can reach it, because there is no sign-in.
-    ports:
-      - "127.0.0.1:8080:8080"

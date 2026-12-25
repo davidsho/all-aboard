@@ -1,0 +1,26 @@
+using AllAboard.Tests.Integration.Support;
+
+using Microsoft.EntityFrameworkCore;
+
+using Npgsql;
+
+using Testcontainers.PostgreSql;
+
+using Xunit;
+
+[assembly: AssemblyFixture(typeof(PostgreSqlServer))]
+
+namespace AllAboard.Tests.Integration.Support;
+
+public sealed class PostgreSqlServer : IDatabaseServer, IAsyncLifetime
+{
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:16-alpine").Build();
+
+    public async ValueTask InitializeAsync() => await _container.StartAsync();
+
+    public ValueTask DisposeAsync() => _container.DisposeAsync();
+
+    public void Configure(DbContextOptionsBuilder options, string database) =>
+        options.UseNpgsql(
+            new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = database }.ConnectionString);
+}

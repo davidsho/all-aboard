@@ -1,7 +1,0 @@
-**/bin
-**/obj
-**/node_modules
-**/.angular
-src/AllAboard/wwwroot
-.git
-.claude

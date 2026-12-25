@@ -6,6 +6,3 @@ TestResults/
 .vscode/
 *.user
 .DS_Store
-
-# The Angular build, which the server serves
-src/AllAboard/wwwroot/
