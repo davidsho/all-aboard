@@ -2,7 +2,7 @@
 
 A small .NET library for one job: a process waits for a known list of participants to finish work on one entity, then moves on exactly once. For example, an order ships once the warehouse has picked it and payments has charged for it, even if both report back at the same moment.
 
-**Status:** not released yet. The repository holds an empty library and its test set-up, so there is nothing to install. [SPEC.md](SPEC.md) describes what it will do, its limits, and when to use MassTransit or Wolverine instead.
+**Status:** not released yet. A process can run from start to finish, but the library doesn't yet ignore duplicate or stale completions, or refuse misuse, so don't use it. [SPEC.md](SPEC.md) describes what it will do, its limits, and when to use MassTransit or Wolverine instead.
 
 ## Work on it
 
