@@ -23,6 +23,7 @@ public sealed class Shop : IAsyncDisposable
             .AddScoped(_ => outbox)
             .AddScoped<FanInHandler<OrderFulfilment, OrderState>>()
             .AddScoped<FanInHandler<Stocktake, StocktakeState>>()
+            .AddScoped<FanInHandler<OrderChange, OrderChangeState>>()
             .AddScoped<FanInHandler<FaultyProcess, FaultyState>>()
             .BuildServiceProvider(validateScopes: true);
     }
@@ -72,14 +73,87 @@ public sealed class Shop : IAsyncDisposable
     public async Task<Guid> StartStocktakeAsync(
         string stocktakeId,
         IReadOnlyCollection<string> warehouses,
-        bool cannotFinish = false)
+        bool cannotFinish = false,
+        bool needsApproval = false)
     {
         await using var scope = _services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
-        var process = new Stocktake(stocktakeId, warehouses, cannotFinish);
+        var process = new Stocktake(stocktakeId, warehouses, cannotFinish, needsApproval);
         await db.StartAsync(process, scope.ServiceProvider.GetRequiredService<IFanInOutbox>(), CancellationToken);
         await db.SaveChangesAsync(CancellationToken);
         return process.Id;
+    }
+
+    /// <summary>Starts a change to an order, which waits for a decision.</summary>
+    /// <returns>The change, as it was saved.</returns>
+    public async Task<OrderChange> StartOrderChangeAsync(string orderId)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var process = new OrderChange(orderId);
+        await db.StartAsync(process, scope.ServiceProvider.GetRequiredService<IFanInOutbox>(), CancellationToken);
+        await db.SaveChangesAsync(CancellationToken);
+        return await ReadOrderChangeAsync(process.Id);
+    }
+
+    /// <summary>
+    /// Makes one attempt at a request to decide on an order change, as the example in SPEC.md does. It sends back when
+    /// the wait that the client saw began.
+    /// </summary>
+    /// <returns>Whether the request counted.</returns>
+    public async Task<bool> DecideAsync(
+        Guid changeId,
+        OrderChangeState state,
+        DateTimeOffset awaitingSince,
+        OrderChangeDecision decision,
+        object? ownRow = null,
+        bool save = true)
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderChange, OrderChangeState>>();
+        var change = await db.Set<OrderChange>().FindAsync([changeId], CancellationToken);
+        var counted = false;
+        if (change is not null && change.AwaitingSince == awaitingSince)
+        {
+            change.Decide(decision);
+            counted = await handler.AdvanceAsync(db, changeId, state, CancellationToken);
+        }
+
+        if (counted && ownRow is not null)
+        {
+            db.Add(ownRow);
+        }
+
+        if (counted && save)
+        {
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        return counted;
+    }
+
+    /// <summary>Makes a decision on an order change as it is now.</summary>
+    /// <returns>The change afterwards.</returns>
+    public async Task<OrderChange> DecideAsync(Guid changeId, OrderChangeDecision decision)
+    {
+        var change = await ReadOrderChangeAsync(changeId);
+        await DecideAsync(changeId, change.State, change.AwaitingSince, decision);
+        return await ReadOrderChangeAsync(changeId);
+    }
+
+    /// <summary>Advances a process in a scope of its own, and saves even if that doesn't count.</summary>
+    /// <returns>Whether it counted.</returns>
+    public async Task<bool> AdvanceAsync<TProcess, TState>(Guid processId, TState state)
+        where TProcess : FanInProcess<TState>
+        where TState : struct, Enum
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<TProcess, TState>>();
+        var counted = await handler.AdvanceAsync(db, processId, state, CancellationToken);
+        await db.SaveChangesAsync(CancellationToken);
+        return counted;
     }
 
     /// <summary>
@@ -123,6 +197,9 @@ public sealed class Shop : IAsyncDisposable
 
     public Task<Stocktake> ReadStocktakeAsync(Guid processId) =>
         ReadAsync(db => db.Set<Stocktake>().SingleAsync(process => process.Id == processId, CancellationToken));
+
+    public Task<OrderChange> ReadOrderChangeAsync(Guid processId) =>
+        ReadAsync(db => db.Set<OrderChange>().SingleAsync(process => process.Id == processId, CancellationToken));
 
     public Task<OrderFulfilment> ReadProcessAsync(Guid processId) =>
         ReadAsync(db => db.Set<OrderFulfilment>().SingleAsync(process => process.Id == processId, CancellationToken));

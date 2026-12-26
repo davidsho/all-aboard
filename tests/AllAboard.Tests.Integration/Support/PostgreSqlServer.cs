@@ -23,7 +23,13 @@ public sealed class PostgreSqlServer : IDatabaseServer, IAsyncLifetime
 
     public void Configure(DbContextOptionsBuilder options, string database) =>
         options.UseNpgsql(
-            new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = database }.ConnectionString);
+            new NpgsqlConnectionStringBuilder(_container.GetConnectionString())
+            {
+                Database = database,
+                // Each test has its own database, and so would have its own pool. Their idle connections add up to more
+                // than the server allows.
+                Pooling = false,
+            }.ConnectionString);
 
     public void MapConcurrencyToken(EntityTypeBuilder entity) =>
         entity.Property<uint>("Version").IsRowVersion();

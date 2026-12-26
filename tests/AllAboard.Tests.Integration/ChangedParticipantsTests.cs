@@ -93,7 +93,7 @@ public abstract class ChangedParticipantsTests(IDatabaseServer server)
 
         public OriginalOrder(string orderId) : base(orderId, ["warehouse", "payments"]) { }
 
-        protected override void OnAllCompleted() => Ship(["carrier"]);
+        protected override void OnAdvance() => Ship(["carrier"]);
     }
 
     private sealed class OrderWithFraudCheck : VersionedOrder
@@ -102,7 +102,7 @@ public abstract class ChangedParticipantsTests(IDatabaseServer server)
 
         public OrderWithFraudCheck(string orderId) : base(orderId, ["warehouse", "payments", "fraud-check"]) { }
 
-        protected override void OnAllCompleted() => Ship(["carrier", "customs"]);
+        protected override void OnAdvance() => Ship(["carrier", "customs"]);
     }
 
     private sealed class OrderWithoutPayments : VersionedOrder
@@ -111,7 +111,7 @@ public abstract class ChangedParticipantsTests(IDatabaseServer server)
 
         public OrderWithoutPayments(string orderId) : base(orderId, ["warehouse"]) { }
 
-        protected override void OnAllCompleted() => Ship(["carrier"]);
+        protected override void OnAdvance() => Ship(["carrier"]);
     }
 
     /// <summary>The service, running one version of the code.</summary>

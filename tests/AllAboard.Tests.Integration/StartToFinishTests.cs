@@ -162,7 +162,7 @@ public abstract class StartToFinishTests(IDatabaseServer server)
         await shop.PlaceOrderAsync("new");
 
         var found = await shop.ReadAsync(db => db.Set<OrderFulfilment>()
-            .Where(p => !p.IsCompleted && p.AwaitingSince < cutoff)
+            .Where(p => !p.IsCompleted && p.AwaitingSince < cutoff && p.RemainingParticipants.Any())
             .ToListAsync(CancellationToken));
         var order = found.ShouldHaveSingleItem();
         order.Id.ShouldBe(overdue);

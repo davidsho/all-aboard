@@ -11,6 +11,8 @@ public enum Mistake
     BlankEntityId,
     NeitherAwaitNorFinish,
     AwaitTwice,
+    AwaitRequestTwice,
+    AwaitThenAwaitRequest,
     FinishTwice,
     AwaitThenFinish,
     FinishThenAwait,
@@ -42,7 +44,7 @@ public sealed class FaultyProcess : FanInProcess<FaultyState>
 
     public Mistake Mistake { get; private set; }
 
-    protected override void OnAllCompleted() => Make(Mistake);
+    protected override void OnAdvance() => Make(Mistake);
 
     private void Make(Mistake mistake)
     {
@@ -68,6 +70,14 @@ public sealed class FaultyProcess : FanInProcess<FaultyState>
             case Mistake.AwaitTwice:
                 AwaitAndPublish("entity-2", ["one"]);
                 AwaitAndPublish("entity-3", ["one"]);
+                break;
+            case Mistake.AwaitRequestTwice:
+                AwaitRequest(FaultyState.Second);
+                AwaitRequest(FaultyState.Second);
+                break;
+            case Mistake.AwaitThenAwaitRequest:
+                AwaitAndPublish("entity-2", ["one"]);
+                AwaitRequest(FaultyState.Second);
                 break;
             case Mistake.FinishTwice:
                 Finish();
