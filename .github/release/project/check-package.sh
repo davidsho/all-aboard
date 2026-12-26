@@ -16,7 +16,9 @@ trap 'rm -rf "$project"' EXIT
 export NUGET_PACKAGES="$project/packages"
 cd "$project"
 
-dotnet new classlib --name Example --output .
+# The SDK and framework that this repo uses, even if the machine has newer ones.
+cp "$(dirname "$readme")/global.json" .
+dotnet new classlib --name Example --output . --framework net10.0
 rm Class1.cs
 # AllAboard comes only from the folder, so that this can't pass by using a published version.
 cat > nuget.config << CONFIG
