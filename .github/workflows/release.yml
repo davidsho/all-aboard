@@ -1,0 +1,90 @@
+# Checks every commit on main. If its title calls for a new version, publishes that version too.
+# To finish a release that failed, run its failed jobs again. See .github/release for the rules and the steps.
+name: Release
+
+# Only main, never a PR. verify.yml is the part that PRs share, and it can only read.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, so that two merges can't choose the same version. Waiting runs queue up instead of being cancelled.
+concurrency:
+  group: release
+  queue: max
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The version comes from the whole history and its tags.
+          fetch-depth: 0
+      - name: Choose the version
+        id: plan
+        run: |
+          version=$(node .github/release/release.mjs plan)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "${version:-Nothing to release}" >> "$GITHUB_STEP_SUMMARY"
+
+  # Builds and checks the file that is published.
+  package:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet pack src/AllAboard --output package -p:Version="$VERSION"
+      - run: .github/release/project/check-package.sh "package/AllAboard.$VERSION.nupkg" "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: package/AllAboard.${{ needs.plan.outputs.version }}.nupkg
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [verify, plan, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job that can write anything. The ID token proves to nuget.org which workflow this is.
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      # Gets a key that soon expires, so that none has to be stored. The Trusted Publishing policy on nuget.org names
+      # this file, so change the policy too if you rename it.
+      - name: Log in to NuGet
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - run: .github/release/publish.sh "$VERSION" "AllAboard.$VERSION.nupkg"
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
