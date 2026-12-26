@@ -1,4 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the package's NuGet page shows. -->
+  <PropertyGroup>
+    <Authors>davidsho</Authors>
+    <Description>A process waits for a known list of participants to finish work on one entity, then moves on exactly once, even if the last two finish at the same moment. For EF Core, with your own database, outbox and message consumer.</Description>
+    <PackageTags>efcore;fan-in;saga;process-manager;outbox;messaging</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/davidsho/all-aboard</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/davidsho/all-aboard</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
   </ItemGroup>

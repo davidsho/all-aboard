@@ -14,4 +14,10 @@ dotnet format AllAboard.slnx --verify-no-changes --no-restore
 echo "==> Test"
 dotnet test --solution AllAboard.slnx --no-build
 
+echo "==> Package: install it and compile the README's example"
+package=$(mktemp -d)
+trap 'rm -rf "$package"' EXIT
+dotnet pack src/AllAboard --output "$package"
+.github/release/project/check-package.sh "$package/AllAboard.0.0.0.nupkg" 0.0.0
+
 echo "==> Everything passed"
