@@ -2,7 +2,7 @@
 # The `PR review` status fails if the review finds anything high or critical. A push copies the last result to
 # the new commit, so a failure stays until another review passes or the owner comments `/review override`.
 # Forks and Dependabot aren't reviewed, so they always need the override.
-# Based on extras/pr-review.workflow.example.yml in davidsho/claude-skills, whose README covers set-up.
+# Runs the pr-review skill in davidsho/claude-skills, whose README covers set-up.
 # Several safeguards are adapted from https://github.com/FrankRay78/gaffer-claude (MIT).
 name: PR review
 
@@ -146,24 +146,31 @@ jobs:
       group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      # The review can't run the tests, so it needs their results. Goes ahead without them after 20 minutes.
+      # The review can't run the tests, so it needs their results. Follows the PR if someone pushes meanwhile.
+      # Goes ahead after 2 minutes if there are no checks to wait for, as on a PR with merge conflicts, or
+      # after 20 minutes if they haven't finished.
       - name: Wait for Verify
+        id: wait
         env:
           SHA: ${{ needs.target.outputs.sha }}
         run: |
+          missing=0
           for _ in $(seq 60); do
+            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha) && SHA=$head
             left=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" --jq '
-              [.check_runs[] | select(.name | startswith("verify"))]
+              [.check_runs[] | select(.name | test("^(verify|container|renamed)"))]
               | if length == 0 then "none" else map(select(.status != "completed")) | length end') || left=unknown
-            if [ "$left" = 0 ]; then exit; fi
+            if [ "$left" = none ]; then missing=$((missing + 1)); else missing=0; fi
+            if [ "$left" = 0 ] || [ "$missing" -ge 6 ]; then break; fi
             sleep 20
           done
-          echo "::warning::Verify hadn't finished, so the review goes ahead without its result"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ "$left" != 0 ]; then echo "::warning::Reviewing without Verify's result. Checks still running: $left"; fi
 
       # The PR's own commit, not the merge commit GitHub checks out by default, so line numbers match.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.target.outputs.sha }}
+          ref: ${{ steps.wait.outputs.sha }}
           fetch-depth: 0
 
       - name: Get the ds plugin
@@ -225,7 +232,7 @@ jobs:
             --setting-sources user
             --strict-mcp-config
             --permission-mode default
-            --allowedTools "Skill,Agent,Read,Grep,Glob,Edit(./ci-scratch/*.json),Bash(git fetch origin *),Bash(git diff *),Bash(git show *),Bash(git log *),Bash(git rev-parse *),Bash(git range-diff *),Bash(gh pr view *),Bash(gh pr checks *),Bash(gh run view *),Bash(gh api *)"
+            --allowedTools "Skill,Agent,Read,Grep,Glob,Edit(./ci-scratch/*.json),Bash(git fetch origin *),Bash(git diff *),Bash(git show *),Bash(git log *),Bash(git rev-parse *),Bash(git ls-tree *),Bash(ls *),Bash(git range-diff *),Bash(gh pr view *),Bash(gh pr checks *),Bash(gh run view *),Bash(gh api *)"
             --disallowedTools "Bash(git *--output*),Bash(git fetch *--upl*),Bash(gh api *://*),Bash(gh api *--hostname*),Read(//proc/**)"
 
       # The action hides why Claude failed or what it was refused.
