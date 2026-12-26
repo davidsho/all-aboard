@@ -45,7 +45,8 @@ dotnet build
 
 echo "==> The README's example, for PostgreSQL"
 # Its line is a comment in the example, because a project has only one of the two.
-sed -i -e '/Property<byte\[\]>("RowVersion")/d' -e 's|// \(modelBuilder.*Property<uint>("Version")\)|\1|' Example*.cs
+# macOS's sed needs the suffix after -i.
+sed -i.bak -e '/Property<byte\[\]>("RowVersion")/d' -e 's|// \(modelBuilder.*Property<uint>("Version")\)|\1|' Example*.cs
 if ! grep -q '^ *modelBuilder.*Property<uint>("Version")' Example*.cs; then
   echo "::error::The README has no example with a concurrency token for PostgreSQL"
   exit 1
