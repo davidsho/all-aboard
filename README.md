@@ -193,7 +193,7 @@ A duplicate, late or unexpected completion changes nothing, returns `false` and 
 
 - **Retry everything with a new `DbContext`** if anything throws, including your own changes. When two completions arrive together, one save wins and the other throws `DbUpdateConcurrencyException`. That is normal. The old `DbContext` still holds the failed attempt.
 - **Allow at least one attempt per participant, and a few more.** Each participant that saves first can reject the others once, so when 5 finish together, the last may need 5 attempts. Your own writes to the row can cause more.
-- **Acknowledge the message only after its save succeeds.** AllAboard never saves. If you don't, nothing is stored and the process keeps waiting.
+- **Acknowledge the message only after its save succeeds.** AllAboard never saves. If your consumer doesn't, nothing is stored and the process keeps waiting.
 - **Send a message that runs out of attempts to a dead-letter queue**, and replay it. Until then, the process waits.
 
 Handling one process's completions one at a time, such as by using the process ID as the Kafka message key, avoids most rejections.
@@ -217,8 +217,8 @@ public sealed class OverdueOrders(ShopDbContext db)
 {
     public Task<List<OrderFulfilment>> FindAsync(DateTimeOffset cutoff, CancellationToken cancellationToken) =>
         db.Set<OrderFulfilment>()
-            // The last condition leaves out processes that wait for a request.
-            .Where(p => !p.IsCompleted && p.AwaitingSince < cutoff && p.RemainingParticipants.Any())
+            // PostgreSQL accepts only UTC. The last condition leaves out processes that wait for a request.
+            .Where(p => !p.IsCompleted && p.AwaitingSince < cutoff.ToUniversalTime() && p.RemainingParticipants.Any())
             .ToListAsync(cancellationToken);
 }
 ```
@@ -299,6 +299,7 @@ public sealed class OrderChangeService(ShopDbContext db, FanInHandler<OrderChang
 {
     // If this returns false, tell the client, such as with 409 Conflict.
     // If it throws DbUpdateConcurrencyException, retry all of it in a new scope.
+    // If it throws InvalidOperationException, the decision isn't allowed in this state, so don't retry it.
     public async Task<bool> DecideAsync(DecideOrderChange request, CancellationToken cancellationToken)
     {
         var change = await db.Set<OrderChange>().FindAsync([request.ChangeId], cancellationToken);
