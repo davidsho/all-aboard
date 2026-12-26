@@ -18,8 +18,8 @@ public abstract class FanInProcess<TState>
     private bool _hasMoved;
 
     /// <summary>
-    /// Whether OnAdvance has started, but the outbox doesn't have everything that it published yet. Stays true if either
-    /// throws, which is the only sign of a failed attempt when OnAdvance throws before it changes anything.
+    /// Whether OnAdvance or OnCancel has started, but the outbox doesn't have everything that it published yet. Stays
+    /// true if any of them throws, which is the only sign of a failed attempt when one throws before it changes anything.
     /// </summary>
     internal bool HasUnfinishedMove { get; private set; }
 
@@ -85,6 +85,18 @@ public abstract class FanInProcess<TState>
         ValidateMove();
     }
 
+    /// <summary>Ends the process early, whatever it is waiting for.</summary>
+    internal void Cancel()
+    {
+        HasUnfinishedMove = true;
+        OnCancel();
+        if (!IsCompleted)
+        {
+            throw new InvalidOperationException(
+                $"'{GetType().Name}' returned from OnCancel without calling Finish, so it would not be cancelled.");
+        }
+    }
+
     /// <summary>
     /// Throws if the process was created, or made its transition, in a way that would leave it waiting forever.
     /// </summary>
@@ -122,6 +134,14 @@ public abstract class FanInProcess<TState>
     /// <see cref="Publish"/>. It runs again if a completion or request is retried, so it must do nothing else.
     /// </summary>
     protected abstract void OnAdvance();
+
+    /// <summary>
+    /// Ends the process early, when your service calls
+    /// <see cref="FanInHandler{TProcess, TState}.CancelAsync"/>. Override it to publish an event: call
+    /// <see cref="Finish"/>, then <see cref="Publish"/>. It runs again if the cancellation is retried, so it must do
+    /// nothing else. By default, it finishes without publishing anything.
+    /// </summary>
+    protected virtual void OnCancel() => Finish();
 
     /// <summary>Enters a state and waits for every participant to complete it.</summary>
     /// <param name="state">The state to enter.</param>
@@ -173,6 +193,10 @@ public abstract class FanInProcess<TState>
     /// Passes a message to your outbox, to be saved together with the process. Call <see cref="Await"/>,
     /// <see cref="AwaitRequest"/> or <see cref="Finish"/> first.
     /// </summary>
+    /// <remarks>
+    /// Only works from your constructor, <see cref="OnAdvance"/> and <see cref="OnCancel"/>, because only the library
+    /// passes messages on, after it has run one of them. From any other method, the message is lost or this throws.
+    /// </remarks>
     protected void Publish(object message)
     {
         if (!_hasMoved)
@@ -223,7 +247,7 @@ public abstract class FanInProcess<TState>
         {
             throw new InvalidOperationException(
                 $"'{GetType().Name}' called Await, AwaitRequest or Finish more than once. It must call one of them, "
-                + "once, when it is created, and again each time OnAdvance runs.");
+                + "once, when it is created, and again each time OnAdvance or OnCancel runs.");
         }
     }
 }

@@ -22,7 +22,7 @@ public enum Mistake
 
 public sealed record FaultyMessage(Guid ProcessId);
 
-/// <summary>Makes one mistake, either at the start or in its transition.</summary>
+/// <summary>Makes one mistake, either at the start or whenever it moves on or is cancelled.</summary>
 public sealed class FaultyProcess : FanInProcess<FaultyState>
 {
     // For EF Core.
@@ -45,6 +45,8 @@ public sealed class FaultyProcess : FanInProcess<FaultyState>
     public Mistake Mistake { get; private set; }
 
     protected override void OnAdvance() => Make(Mistake);
+
+    protected override void OnCancel() => Make(Mistake);
 
     private void Make(Mistake mistake)
     {

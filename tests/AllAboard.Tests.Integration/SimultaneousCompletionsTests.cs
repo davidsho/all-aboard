@@ -2,6 +2,7 @@ using AllAboard.Tests.Integration.Orders;
 using AllAboard.Tests.Integration.Support;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
 
@@ -10,11 +11,13 @@ using Xunit;
 namespace AllAboard.Tests.Integration;
 
 /// <summary>
-/// Completes a process from several participants at the same moment. The classes below run the tests on each database,
+/// Completes a process from several participants, or cancels it, at the same moment. The classes below run the tests on each database,
 /// and on SQL Server with each way that it can read committed data.
 /// </summary>
 public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
 {
+    private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
+
     [Fact]
     public async Task Only_one_of_two_last_completions_is_saved()
     {
@@ -66,6 +69,58 @@ public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
         (await shop.ReadOutboxAsync()).ShouldBe([
             new CountStock(processId, StocktakeState.Counting, "stocktake-1"),
             new StockCounted(processId, "stocktake-1"),
+        ]);
+    }
+
+    [Fact]
+    public async Task A_last_completion_that_loses_to_a_cancellation_never_ships_the_order()
+    {
+        await using var shop = await OpenShopAsync();
+        var processId = await shop.PlaceOrderAsync("order-1");
+        await shop.CompleteAsync(processId, "warehouse");
+        var payments = new FanInCompletion<OrderState>(processId, OrderState.Preparing, "order-1", "payments");
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderFulfilment, OrderState>>();
+
+        (await handler.ApplyAsync(db, payments, CancellationToken)).ShouldBeTrue();
+        (await shop.CancelAsync<OrderFulfilment, OrderState>(processId)).ShouldBeTrue();
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync(CancellationToken));
+        shop.Warnings.Messages.ShouldBeEmpty();
+
+        (await shop.ConsumeAsync<OrderFulfilment, OrderState>(payments)).ShouldBeFalse();
+
+        shop.Warnings.Messages.ShouldHaveSingleItem().ShouldContain($"process {processId} is finished.");
+        (await shop.ReadProcessAsync(processId)).IsCompleted.ShouldBeTrue();
+        (await shop.ReadOutboxAsync()).ShouldBe([
+            new PrepareOrder(processId, OrderState.Preparing, "order-1"),
+            new OrderCancelled(processId, OrderState.Preparing, "order-1"),
+        ]);
+    }
+
+    [Fact]
+    public async Task A_cancellation_that_loses_to_the_last_completion_cancels_the_order_in_its_new_state()
+    {
+        await using var shop = await OpenShopAsync();
+        var processId = await shop.PlaceOrderAsync("order-1");
+        await shop.CompleteAsync(processId, "warehouse");
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<OrderFulfilment, OrderState>>();
+
+        (await handler.CancelAsync(db, processId, CancellationToken)).ShouldBeTrue();
+        var shipping = await shop.CompleteAsync(processId, "payments");
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync(CancellationToken));
+
+        (await shop.CancelAsync<OrderFulfilment, OrderState>(processId)).ShouldBeTrue();
+
+        var cancelled = await shop.ReadProcessAsync(processId);
+        cancelled.State.ShouldBe(OrderState.Shipping);
+        cancelled.IsCompleted.ShouldBeTrue();
+        (await shop.ReadOutboxAsync()).ShouldBe([
+            new PrepareOrder(processId, OrderState.Preparing, "order-1"),
+            new ShipOrder(processId, OrderState.Shipping, shipping.AwaitedEntityId, "order-1"),
+            new OrderCancelled(processId, OrderState.Shipping, "order-1"),
         ]);
     }
 

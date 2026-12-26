@@ -42,14 +42,15 @@ public static class FanInDbContextExtensions
     }
 
     /// <summary>
-    /// Throws if <paramref name="db"/> loaded the process and holds an unsaved completion or request for it. That could
-    /// be left over from a failed attempt, so a retry could look like a duplicate and be lost, or count twice.
+    /// Throws if <paramref name="db"/> loaded the process and holds an unsaved completion, request or cancellation for
+    /// it. That could be left over from a failed attempt, so a retry could look like a duplicate and be lost, or count
+    /// twice.
     /// </summary>
     internal static void RefuseUnsavedAttempt<TState>(this DbContext db, FanInProcess<TState> process)
         where TState : struct, Enum
     {
-        // A completion or request that counts always changes one of these, and your own changes don't. None of them counts
-        // as modified on a process that was started with this context and isn't saved yet.
+        // A completion, request or cancellation that counts always changes one of these, and your own changes don't. None
+        // of them counts as modified on a process that was started with this context and isn't saved yet.
         var entry = db.Entry(process);
         if (process.HasUnfinishedMove
             || entry.Property(changed => changed.RemainingParticipants).IsModified
@@ -57,9 +58,9 @@ public static class FanInDbContextExtensions
             || entry.Property(changed => changed.IsCompleted).IsModified)
         {
             throw new InvalidOperationException(
-                $"The DbContext holds an unsaved completion or request for process {process.Id}, so it can't tell "
-                + "whether this one is a duplicate. To retry after an error, use a new DbContext. To apply several with "
-                + "one DbContext, save after each.");
+                $"The DbContext holds an unsaved completion, request or cancellation for process {process.Id}, so it "
+                + "can't tell whether this one is a duplicate. To retry after an error, use a new DbContext. To apply "
+                + "several with one DbContext, save after each.");
         }
     }
 
