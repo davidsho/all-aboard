@@ -62,6 +62,8 @@ jobs:
     needs: [verify, plan, package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Only main can deploy to it, and the policy on nuget.org names it. Otherwise any branch could publish by changing this file.
+    environment: nuget
     # The only job that can write anything. The ID token proves to nuget.org which workflow this is.
     permissions:
       contents: write

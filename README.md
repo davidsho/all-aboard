@@ -399,7 +399,7 @@ A PR's title sets the version, so a check makes sure it follows [Conventional Co
 - **A `BREAKING CHANGE: ...` line in a commit message** does the same as `!`, and the release notes show its text.
 - **PRs are merged only by squashing**, because the squashed commit takes the PR's title, which sets the version.
 - **If a release fails**, run its failed jobs again in GitHub Actions. That finishes the same version. A published version is never replaced.
-- **No NuGet key is stored.** nuget.org trusts `release.yml` in this repo through a [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) policy, so renaming that file breaks releases. The `NUGET_USER` secret holds the nuget.org username that owns the policy.
+- **No NuGet key is stored.** nuget.org trusts `release.yml` in this repo through a [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) policy, so renaming that file breaks releases. The policy also names the `nuget` environment, which only `main` can deploy to, so that no other branch can publish. The `NUGET_USER` secret holds the nuget.org username that owns the policy.
 
 The rules and steps are in [.github/release](https://github.com/davidsho/all-aboard/tree/main/.github/release).
 
