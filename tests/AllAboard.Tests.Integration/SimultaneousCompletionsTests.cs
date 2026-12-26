@@ -11,8 +11,8 @@ using Xunit;
 namespace AllAboard.Tests.Integration;
 
 /// <summary>
-/// Completes a process from several participants, or cancels it, at the same moment. The classes below run the tests on each database,
-/// and on SQL Server with each way that it can read committed data.
+/// Completes a process from several participants, or cancels it, at the same moment. The classes below run the tests on
+/// each database, and on SQL Server with each way that it can read committed data.
 /// </summary>
 public abstract class SimultaneousCompletionsTests(IDatabaseServer server)
 {
