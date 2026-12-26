@@ -2,7 +2,7 @@
 # The `PR review` status fails if the review finds anything high or critical. A push copies the last result to
 # the new commit, so a failure stays until another review passes or the owner comments `/review override`.
 # Forks and Dependabot aren't reviewed, so they always need the override.
-# Based on extras/pr-review.workflow.example.yml in davidsho/claude-skills, whose README covers set-up.
+# Runs the pr-review skill in davidsho/claude-skills, whose README covers set-up.
 # Several safeguards are adapted from https://github.com/FrankRay78/gaffer-claude (MIT).
 name: PR review
 
@@ -141,15 +141,42 @@ jobs:
     needs: target
     if: needs.target.outputs.sha != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
+    outputs:
+      # The commit reviewed, which is newer than target's if someone pushed during the wait.
+      sha: ${{ steps.wait.outputs.sha }}
     concurrency:
       group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     steps:
+      # The review can't run the tests, so it needs their results. Follows the PR if someone pushes meanwhile.
+      # Goes ahead after 2 minutes if there are no checks to wait for, as on a PR with merge conflicts, or
+      # after 20 minutes if they haven't finished. The names cover every repo that has a copy of this file.
+      - name: Wait for Verify
+        id: wait
+        env:
+          SHA: ${{ needs.target.outputs.sha }}
+        run: |
+          missing=0
+          for _ in $(seq 60); do
+            if head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha) && [ "$head" != "$SHA" ]; then
+              SHA=$head
+              missing=0
+            fi
+            left=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" --jq '
+              [.check_runs[] | select(.name | test("^(verify|container|renamed)"))]
+              | if length == 0 then "none" else map(select(.status != "completed")) | length end') || left=unknown
+            if [ "$left" = none ]; then missing=$((missing + 1)); else missing=0; fi
+            if [ "$left" = 0 ] || [ "$missing" -ge 6 ]; then break; fi
+            sleep 20
+          done
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ "$left" != 0 ]; then echo "::warning::Reviewing without all check results. Unfinished checks: $left (none = no checks found, unknown = couldn't ask GitHub)"; fi
+
       # The PR's own commit, not the merge commit GitHub checks out by default, so line numbers match.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.target.outputs.sha }}
+          ref: ${{ steps.wait.outputs.sha }}
           fetch-depth: 0
 
       - name: Get the ds plugin
@@ -172,6 +199,14 @@ jobs:
           fi
           bwrap --ro-bind / / --proc /proc --dev /dev --unshare-pid true
 
+      # The action installs a fixed version, which can be too old for the newest models.
+      # Runs outside the checkout, so that the PR's npm settings can't change what is installed.
+      - name: Install the latest Claude Code
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude" --no-audit --no-fund @anthropic-ai/claude-code@latest
+          "$RUNNER_TEMP/claude/node_modules/.bin/claude" --version
+
       # So that a file committed in the PR can't be posted as the review.
       - name: Clear the scratch folder
         run: rm -rf ci-scratch
@@ -187,6 +222,7 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          path_to_claude_code_executable: ${{ runner.temp }}/claude/node_modules/.bin/claude
           # The job's own token, so that the permissions above apply to everything Claude does.
           github_token: ${{ github.token }}
           prompt: >-
@@ -196,11 +232,13 @@ jobs:
           # Known limit: these rules match text, so shell quoting might get round them. What limits the risk is
           # that only people with write access can create the branches this reviews.
           claude_args: >-
+            --model claude-opus-5-6
+            --effort medium
             --plugin-dir .ds-skills/plugins/ds
             --setting-sources user
             --strict-mcp-config
             --permission-mode default
-            --allowedTools "Skill,Agent,Read,Grep,Glob,Edit(./ci-scratch/*.json),Bash(git fetch origin *),Bash(git diff *),Bash(git show *),Bash(git log *),Bash(git rev-parse *),Bash(git range-diff *),Bash(gh pr view *),Bash(gh pr checks *),Bash(gh run view *),Bash(gh api *)"
+            --allowedTools "Skill,Agent,Read,Grep,Glob,Edit(./ci-scratch/*.json),Bash(git fetch origin *),Bash(git diff *),Bash(git show *),Bash(git log *),Bash(git rev-parse *),Bash(git ls-tree *),Bash(ls *),Bash(git range-diff *),Bash(gh pr view *),Bash(gh pr checks *),Bash(gh run view *),Bash(gh api *)"
             --disallowedTools "Bash(git *--output*),Bash(git fetch *--upl*),Bash(gh api *://*),Bash(gh api *--hostname*),Read(//proc/**)"
 
       # The action hides why Claude failed or what it was refused.
@@ -210,7 +248,7 @@ jobs:
           LOG: ${{ steps.review.outputs.execution_file }}
         run: |
           jq -rs 'flatten | map(select(.type == "result")) | last
-            | ((.permission_denials // [])[] | "::warning::Claude was refused \(.tool_name)"),
+            | ((.permission_denials // [])[] | "::warning::Claude was refused \(.tool_name): \(.tool_input | tojson | .[0:500])"),
               (select(.is_error) | "::error::\(.result // "no message")")' "$LOG" || true
 
       # The action succeeds whenever Claude finishes, so this fails the job if it wrote no review.
@@ -242,7 +280,7 @@ jobs:
         id: post
         if: needs.review.result == 'success'
         env:
-          SHA: ${{ needs.target.outputs.sha }}
+          SHA: ${{ needs.review.outputs.sha || needs.target.outputs.sha }}
         run: |
           set -euo pipefail
           post() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input "$1" --jq .html_url 2>&1; }
@@ -269,7 +307,7 @@ jobs:
       - name: Show the result in the PR's checks
         if: always()
         env:
-          SHA: ${{ needs.target.outputs.sha }}
+          SHA: ${{ needs.review.outputs.sha || needs.target.outputs.sha }}
           POSTED: ${{ steps.post.outcome }}
         run: |
           set -euo pipefail
