@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# This folder holds everything in the release that only this project needs. To reuse the rest elsewhere, replace it.
+# Checks that people can use a package from the README alone, before it is published.
 #
 #   check-package.sh <package.nupkg> <version>
 #

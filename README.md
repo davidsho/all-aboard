@@ -401,7 +401,7 @@ A PR's title sets the version, so a check makes sure it follows [Conventional Co
 - **If a release fails**, run its failed jobs again in GitHub Actions. That finishes the same version. A published version is never replaced.
 - **No NuGet key is stored.** nuget.org trusts `release.yml` in this repo through a [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) policy, so renaming that file breaks releases. The `NUGET_USER` secret holds the nuget.org username that owns the policy.
 
-The rules and steps are in [.github/release](https://github.com/davidsho/all-aboard/tree/main/.github/release). Its `project` folder holds everything that only AllAboard needs.
+The rules and steps are in [.github/release](https://github.com/davidsho/all-aboard/tree/main/.github/release).
 
 ## Licence
 
