@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging;
 
 namespace AllAboard;
 
-/// <summary>Applies completions and requests to their processes. Register it as scoped.</summary>
+/// <summary>Applies completions, requests and cancellations to their processes. Register it as scoped.</summary>
 public sealed class FanInHandler<TProcess, TState>
     where TProcess : FanInProcess<TState>
     where TState : struct, Enum
@@ -24,8 +24,8 @@ public sealed class FanInHandler<TProcess, TState>
     /// <remarks>
     /// If this or the save throws, don't use <paramref name="db"/> again, because it still holds the failed attempt.
     /// Retry everything, including your own changes, with a new one. A completion that doesn't count is refused with an
-    /// error if <paramref name="db"/> loaded the process and holds an unsaved completion for it, because that could be
-    /// the failed attempt.
+    /// error if <paramref name="db"/> loaded the process and holds an unsaved completion, request or cancellation for
+    /// it, because that could be the failed attempt.
     /// </remarks>
     /// <returns>
     /// Whether the completion counted. One that the process isn't waiting for doesn't. It changes nothing and is logged
@@ -71,7 +71,8 @@ public sealed class FanInHandler<TProcess, TState>
     /// <remarks>
     /// If this or the save throws, don't use <paramref name="db"/> again, because it still holds the failed attempt.
     /// Retry everything, including your own changes, with a new one. If <paramref name="db"/> loaded the process and
-    /// holds an unsaved completion or request for it, this throws, because that could be the failed attempt.
+    /// holds an unsaved completion, request or cancellation for it, this throws, because that could be the failed
+    /// attempt.
     /// </remarks>
     /// <param name="db">The context to load the process with, and to save it with afterwards.</param>
     /// <param name="processId">The process to advance.</param>
@@ -98,6 +99,42 @@ public sealed class FanInHandler<TProcess, TState>
             {
                 db.RequireConcurrencyToken(process);
                 process.MoveOn();
+                await db.AddMessagesAsync(process, _outbox, cancellationToken).ConfigureAwait(false);
+                counted = true;
+            }
+        }
+
+        return counted;
+    }
+
+    /// <summary>
+    /// Ends a process early, whatever it is waiting for. Nothing is stored until you call
+    /// <see cref="DbContext.SaveChangesAsync(CancellationToken)"/>, which can save your own changes with it.
+    /// </summary>
+    /// <remarks>
+    /// If only some states can be cancelled, check the state first with the same <paramref name="db"/>. If this or the
+    /// save throws, don't use <paramref name="db"/> again, because it still holds the failed attempt. Retry everything,
+    /// including that check and your own changes, with a new one. If <paramref name="db"/> loaded the process and holds
+    /// an unsaved completion, request or cancellation for it, this throws, because that could be the failed attempt.
+    /// </remarks>
+    /// <param name="db">The context to load the process with, and to save it with afterwards.</param>
+    /// <param name="processId">The process to cancel.</param>
+    /// <param name="cancellationToken">Cancels loading the process and adding its messages, not the process.</param>
+    /// <returns>
+    /// Whether the cancellation counted. It doesn't if the process is missing or already finished. It then changes
+    /// nothing and logs nothing, so tell whoever asked for it.
+    /// </returns>
+    public async Task<bool> CancelAsync(DbContext db, Guid processId, CancellationToken cancellationToken = default)
+    {
+        var process = await db.Set<TProcess>().FindAsync([processId], cancellationToken).ConfigureAwait(false);
+        var counted = false;
+        if (process is not null)
+        {
+            db.RefuseUnsavedAttempt(process);
+            if (!process.IsCompleted)
+            {
+                db.RequireConcurrencyToken(process);
+                process.Cancel();
                 await db.AddMessagesAsync(process, _outbox, cancellationToken).ConfigureAwait(false);
                 counted = true;
             }

@@ -80,6 +80,29 @@ public abstract class MisuseTests(IDatabaseServer server)
         (await shop.ReadOutboxAsync()).ShouldBe([new FaultyMessage(process.Id)]);
     }
 
+    [Theory]
+    [InlineData(Mistake.NeitherAwaitNorFinish)]
+    // Waits for someone else instead.
+    [InlineData(Mistake.NoPublish)]
+    public async Task Cancelling_without_finishing_is_refused(Mistake mistake)
+    {
+        await using var shop = await Shop.OpenAsync(server);
+        var process = new FaultyProcess(mistake, inTransition: true);
+        await using var scope = shop.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        await db.StartAsync(process, new ShopOutbox(), CancellationToken);
+        await db.SaveChangesAsync(CancellationToken);
+
+        var error = await Should.ThrowAsync<Exception>(() =>
+            shop.CancelAsync<FaultyProcess, FaultyState>(process.Id));
+
+        ShouldBe(error, typeof(InvalidOperationException), "must call Finish, not Await or AwaitRequest");
+        var saved = await shop.ReadAsync(reader => reader.Set<FaultyProcess>().SingleAsync(CancellationToken));
+        saved.State.ShouldBe(FaultyState.First);
+        saved.IsCompleted.ShouldBeFalse();
+        (await shop.ReadOutboxAsync()).ShouldBe([new FaultyMessage(process.Id)]);
+    }
+
     [Fact]
     public void A_process_without_a_parameterless_constructor_is_refused_when_the_model_is_built()
     {

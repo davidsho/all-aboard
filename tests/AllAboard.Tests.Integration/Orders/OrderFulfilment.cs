@@ -8,6 +8,8 @@ public sealed record ShipOrder(Guid ProcessId, OrderState State, string Shipment
 
 public sealed record OrderFulfilled(Guid ProcessId, string OrderId);
 
+public sealed record OrderCancelled(Guid ProcessId, OrderState State, string OrderId);
+
 /// <summary>The example in SPEC.md.</summary>
 public sealed class OrderFulfilment : FanInProcess<OrderState>
 {
@@ -38,5 +40,11 @@ public sealed class OrderFulfilment : FanInProcess<OrderState>
             Finish();
             Publish(new OrderFulfilled(Id, OrderId));
         }
+    }
+
+    protected override void OnCancel()
+    {
+        Finish();
+        Publish(new OrderCancelled(Id, State, OrderId));
     }
 }

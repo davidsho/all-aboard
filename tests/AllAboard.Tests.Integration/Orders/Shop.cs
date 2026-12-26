@@ -157,6 +157,32 @@ public sealed class Shop : IAsyncDisposable
     }
 
     /// <summary>
+    /// Makes one attempt at cancelling a process, in a scope of its own. It adds the caller's own row, if there is one,
+    /// and saves unless told not to, even if cancelling doesn't count.
+    /// </summary>
+    /// <returns>Whether it counted.</returns>
+    public async Task<bool> CancelAsync<TProcess, TState>(Guid processId, object? ownRow = null, bool save = true)
+        where TProcess : FanInProcess<TState>
+        where TState : struct, Enum
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<FanInHandler<TProcess, TState>>();
+        var counted = await handler.CancelAsync(db, processId, CancellationToken);
+        if (ownRow is not null)
+        {
+            db.Add(ownRow);
+        }
+
+        if (save)
+        {
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        return counted;
+    }
+
+    /// <summary>
     /// Makes one attempt at a completion, as a consumer does: in a scope of its own, with a change of its own if it has
     /// one, and with one save unless told not to.
     /// </summary>

@@ -95,6 +95,33 @@ public abstract class MissingConcurrencyTokenTests(IDatabaseServer server)
         (await reader.Set<OutboxMessage>().CountAsync(CancellationToken)).ShouldBe(0);
     }
 
+    [Fact]
+    public async Task Cancelling_a_process_is_refused()
+    {
+        await using var services = await OpenAsync();
+        var process = new Stocktake("stocktake-1", ["north"]);
+        await using (var scope = services.CreateAsyncScope())
+        {
+            // Not with StartAsync, which would refuse it.
+            var db = scope.ServiceProvider.GetRequiredService<UnsafeContext>();
+            db.Add(process);
+            await db.SaveChangesAsync(CancellationToken);
+        }
+
+        await using var cancelScope = services.CreateAsyncScope();
+        var cancelDb = cancelScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        var handler = cancelScope.ServiceProvider.GetRequiredService<FanInHandler<Stocktake, StocktakeState>>();
+        var error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            handler.CancelAsync(cancelDb, process.Id, CancellationToken));
+
+        ShouldSayWhatToAdd(error);
+        // Even if the caller carries on and saves.
+        await cancelDb.SaveChangesAsync(CancellationToken);
+        await using var readScope = services.CreateAsyncScope();
+        var reader = readScope.ServiceProvider.GetRequiredService<UnsafeContext>();
+        (await reader.Set<Stocktake>().SingleAsync(CancellationToken)).IsCompleted.ShouldBeFalse();
+    }
+
     private static void ShouldSayWhatToAdd(InvalidOperationException error, string process = nameof(Stocktake))
     {
         error.Message.ShouldContain(process);

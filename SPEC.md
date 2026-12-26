@@ -1,6 +1,6 @@
 # AllAboard
 
-A small .NET library for one job: a process waits for a known list of participants to finish work on one entity, then moves on exactly once. It can also wait for your own service, such as for a second API request.
+A small .NET library for one job: a process waits for a known list of participants to finish work on one entity, then moves on exactly once. It can also wait for your own service, such as for a second API request, and your service can cancel it.
 
 It needs .NET 10 and EF Core 10, and has no code for any particular database. Its tests run on SQL Server and PostgreSQL. You bring the database, the concurrency token, the outbox, and a consumer that saves and retries.
 
@@ -10,6 +10,8 @@ An order can't ship until the warehouse has picked it and payments has charged f
 
 Some steps wait for your own service instead. A change to an order might need someone to approve it before billing and inventory apply it. No participant reports that, so without support for it a service would have to invent one.
 
+Sometimes the work isn't wanted any more, such as when a customer cancels an order that the warehouse is still picking. Your service then has to end the process and say so in the same save, even if the last participant completes at that moment.
+
 ### Rules
 
 1. A duplicate, stale or unexpected completion must never advance the process, and must be logged.
@@ -18,11 +20,14 @@ Some steps wait for your own service instead. A change to an order might need so
 4. A process that has waited too long must be easy to query.
 5. A change to the expected participants must only affect states entered after it is deployed.
 6. A state that waits for a request must be left only when your service advances it, never by a completion. A request that doesn't count must change nothing and tell the caller, and isn't logged.
+7. Your service can cancel an unfinished process, whatever it is waiting for. It must never move on afterwards. A cancellation that doesn't count must change nothing and tell the caller, and isn't logged.
 
 ### Out of scope
 
 - Participant failures. Participants use their own dead-letter queues, and the process keeps waiting.
 - Waiting for several entities at once, or for a request and participants in the same state.
+- Undoing work that participants have done, or telling them to stop, when a process is cancelled. Publish an event for that.
+- Deciding which states can be cancelled. Check first, with the same `DbContext`.
 - Passing a request's data through the library. Set it on the process first.
 - Waiting for the same state and entity twice in one process (see [Limits](#limits)).
 - Branching, compensation, timers, scheduling, dashboards and other ORMs.
@@ -35,7 +40,7 @@ Six public types, in one package:
 |---|---|
 | `FanInProcess<TState>` | Base class for your process. Holds what it is waiting for, and nothing else |
 | `FanInCompletion<TState>` | What a participant reports: process ID, state, entity ID and participant |
-| `FanInHandler<TProcess, TState>` | Applies one completion or request to your `DbContext`, which you then save |
+| `FanInHandler<TProcess, TState>` | Applies one completion, request or cancellation to your `DbContext`, which you then save |
 | `IFanInOutbox` | One method, which you implement over your existing outbox |
 | `FanInProcessConfiguration<TProcess, TState>` | EF Core mapping for the base class |
 | `FanInDbContextExtensions` | `StartAsync`, which adds a new process and its first events |
@@ -51,6 +56,7 @@ public abstract class FanInProcess<TState> where TState : struct, Enum
     public bool IsCompleted { get; }
 
     protected abstract void OnAdvance();
+    protected virtual void OnCancel(); // Calls Finish by default.
 
     protected void Await(TState state, string entityId, IReadOnlyCollection<string> participants);
     protected void AwaitRequest(TState state);
@@ -74,6 +80,9 @@ public sealed class FanInHandler<TProcess, TState>
     // Returns whether the request counted. Never saves.
     public Task<bool> AdvanceAsync(DbContext db, Guid processId, TState state,
         CancellationToken cancellationToken = default);
+
+    // Returns whether the cancellation counted. Never saves.
+    public Task<bool> CancelAsync(DbContext db, Guid processId, CancellationToken cancellationToken = default);
 }
 
 public interface IFanInOutbox
@@ -95,17 +104,20 @@ public static class FanInDbContextExtensions
 }
 ```
 
-Some mistakes would leave a process waiting forever without an error, so these throw instead, before anything is saved:
+Some mistakes would leave a process waiting forever, or lose a cancellation, without an error, so these throw instead, before anything is saved:
 
 - `Await` with no participants, a blank or repeated participant, or a blank entity ID.
 - Creating a process, or returning from `OnAdvance`, without calling exactly one of `Await`, `AwaitRequest` and `Finish`.
+- Returning from `OnCancel` without calling `Finish`.
 - `Publish` before `Await`, `AwaitRequest` or `Finish`. The event would carry the old state, and every reply to it would be stale.
 - `Await` without a `Publish`, because nobody would know to start. `AwaitRequest` without one is allowed, because your service does the next step.
-- Applying a completion that doesn't count while the `DbContext` holds an unsaved one for a process that it loaded. That could be a retry with the context of a failed attempt, which would look like a duplicate.
-- Advancing a process while the `DbContext` holds an unsaved completion or request for it, even if the request would count. A failed attempt can leave the process waiting in the same state, so a retry would move it on twice.
-- Starting, handling or advancing a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
+- Applying a completion that doesn't count while the `DbContext` holds an unsaved completion, request or cancellation for a process that it loaded. That could be a retry with the context of a failed attempt, which would look like a duplicate.
+- Advancing or cancelling a process while the `DbContext` holds an unsaved completion, request or cancellation for it, even if this one would count. A failed attempt can leave the process waiting in the same state, so a retry would move it on twice.
+- Starting, handling, advancing or cancelling a process whose mapping has no concurrency token. Two completions could overwrite each other, and the process would never finish.
 
-`Await`, `AwaitRequest`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAdvance`. The base class constructor can't check anything, because EF Core also runs it on every load.
+`Await`, `AwaitRequest`, `Finish` and `Publish` check what they can when they are called. `StartAsync` checks the rest for a new process, and the handler does after `OnAdvance` or `OnCancel`. The base class constructor can't check anything, because EF Core also runs it on every load.
+
+**Only call `Publish` from your constructor, `OnAdvance` or `OnCancel`.** The library passes messages to the outbox only after it has run one of them. From any other method, `Publish` either throws or loses the message.
 
 ### Example: order fulfilment
 
@@ -144,10 +156,16 @@ public sealed class OrderFulfilment : FanInProcess<OrderState>
             Publish(new OrderFulfilled(Id, OrderId));
         }
     }
+
+    protected override void OnCancel()
+    {
+        Finish();
+        Publish(new OrderCancelled(Id, State, OrderId));
+    }
 }
 ```
 
-`OnAdvance` runs again if your consumer or request retries, so it must only change the process and publish. It is synchronous to discourage anything else.
+`OnAdvance` and `OnCancel` run again if your consumer or request retries, so they must only change the process and publish. They are synchronous to discourage anything else.
 
 Set-up is an outbox adapter, two registrations and the mapping:
 
@@ -273,6 +291,28 @@ if (counted)
 
 The client gets `AwaitingSince` when it reads the change, and sends it back unchanged. Read it from the database, because PostgreSQL stores it less precisely than .NET holds it. A client must not round it either, as JavaScript's `Date` does, so treat it as text there.
 
+### Example: cancelling
+
+A customer can cancel an order until it ships. `CancelAsync` works in any state, so check the state first:
+
+```csharp
+// Where you handle a cancellation, with db and handler injected from a scope that is new for every attempt.
+var order = await db.Set<OrderFulfilment>().FindAsync([request.ProcessId], cancellationToken);
+var counted = order is { State: OrderState.Preparing }
+    && await handler.CancelAsync(db, order.Id, cancellationToken);
+if (counted)
+{
+    db.Add(new CancellationNote(request.ProcessId, request.Reason)); // Your own changes, if you have any.
+    await db.SaveChangesAsync(cancellationToken);
+}
+
+// If it didn't count, tell the client. If the save throws DbUpdateConcurrencyException, retry all of it in a new scope.
+```
+
+The retry checks the state again. If the last completion saved first, the order is now `Shipping`, and this example no longer cancels it.
+
+A process that doesn't override `OnCancel` finishes without publishing anything. Participants aren't told either way, so publish an event if they should stop. Their completions no longer count, and are logged.
+
 ## Data model
 
 Each process type has its own table, holding these properties and your own. You choose the table and column names, and your EF Core migrations create it.
@@ -284,7 +324,7 @@ Each process type has its own table, holding these properties and your own. You 
 | `AwaitedEntityId` | `nvarchar(max)` | `text` | Compared exactly, including case. Empty while waiting for a request |
 | `RemainingParticipants` | `nvarchar(max)`, as JSON | `text[]` | Set when a state is entered. Each valid completion removes one. If it is empty and the process isn't finished, it is waiting for a request |
 | `AwaitingSince` | `datetimeoffset` | `timestamptz` | When the current state was entered. Completions don't change it |
-| `IsCompleted` | `bit` | `boolean` | The other properties keep their last values |
+| `IsCompleted` | `bit` | `boolean` | The other properties keep their last values, so a cancelled process still shows who hadn't finished |
 | Your concurrency token | `rowversion` | `xmin` | Not part of the base class |
 
 EF Core picks these types. An index on `IsCompleted` and `AwaitingSince` keeps the overdue query fast. That query is ordinary LINQ, and its rows show who is outstanding. The last condition leaves out processes that wait for a request, because no participant is late:
@@ -319,13 +359,15 @@ For each completion, the handler:
 
 For each request, `AdvanceAsync` finds the process the same way. It returns `false`, without a warning, if the process is missing, finished, in another state or waiting for participants. Otherwise it calls `OnAdvance`, passes any published events to the outbox and returns `true`.
 
-Neither saves. Your consumer calls `SaveChangesAsync` once, and that one save is the transaction, including any changes of your own.
+For each cancellation, `CancelAsync` finds the process the same way. It returns `false`, without a warning, if the process is missing or finished. Otherwise it calls `OnCancel`, passes any published events to the outbox and returns `true`.
+
+None of them saves. Your consumer calls `SaveChangesAsync` once, and that one save is the transaction, including any changes of your own.
 
 If another completion saved first, the save throws EF Core's `DbUpdateConcurrencyException`, and none of it is stored. **Retry the whole consumer with a new `DbContext`**, which loads the new state and carries on from there. The old one still holds the failed attempt. There is no retry helper, because a retry must also repeat your own changes.
 
 **Your consumer must allow at least as many attempts as there are participants.** Each participant that saves first can cause one rejection, so when 5 finish together, the last may need 5 attempts. That is the minimum, and it assumes that only completions change the row. Your own writes to it can cause rejections too, so allow a few more. These rejections are normal, not a sign of a fault. Handling one process's completions one at a time, such as by using the process ID as the Kafka message key, mostly avoids them.
 
-The same applies to requests. If two overlap, one save throws, and its retry with a new `DbContext` returns `false` because the process has moved on.
+The same applies to requests. If two overlap, one save throws, and its retry with a new `DbContext` returns `false` because the process has moved on. If a cancellation overlaps a completion or request, one save also throws. After a cancellation has saved, the other's retry returns `false`. After a completion or request has saved, the cancellation's retry cancels the process in its new state, or returns `false` if that finished it.
 
 **Participants must:**
 
@@ -344,10 +386,14 @@ The same applies to requests. If two overlap, one save throws, and its retry wit
 | A completion arrives while the process waits for a request | Logged and ignored |
 | A request arrives twice, or for a process that has moved on | It doesn't count, and `AdvanceAsync` tells the caller. If the process is waiting for a request in the same state again, see [Limits](#limits) |
 | Two requests arrive at once | One save wins and the other is rejected. Its retry doesn't count |
+| A process is cancelled as its last participant completes | One save wins and the other is rejected. If the cancellation won, the retried completion is logged and ignored. If the completion won, the retried cancellation cancels the process in its new state |
+| A completion arrives after the process was cancelled | Logged and ignored |
+| A cancellation arrives twice, or for a finished process | It doesn't count, and `CancelAsync` tells the caller |
 | Your consumer runs out of retries | The completion goes to your dead-letter queue and the process waits. Replay it |
 | The save fails or the service stops before it commits | Neither the state, the events nor your own changes are saved. The message is delivered again |
 | Your consumer never saves | Nothing is stored, and the process keeps waiting |
-| `OnAdvance` throws | Don't save. Nothing is stored, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
+| `OnAdvance` throws for a completion | Don't save. Nothing is stored, and the last participant stays outstanding. Fix the code, then replay the completion from your dead-letter queue |
+| `OnAdvance` throws for a request, or `OnCancel` throws | Don't save. Nothing is stored, and the process keeps waiting. The error reaches the caller, so tell the client that it failed. Nothing replays it, so the client must send it again once the cause is fixed |
 | A participant fails or its completion is lost | The process waits. Find it with the overdue query, then publish the completion again |
 | A deployment adds a participant | Processes already waiting ignore it, and log its completions |
 | A deployment removes a participant | Processes already waiting still need it. Keep it running until no row lists it |
@@ -358,7 +404,7 @@ The same applies to requests. If two overlap, one save throws, and its retry wit
 - **The same state and entity can't be awaited twice in one process.** A late duplicate from the first wait would count towards the second. Use a new entity ID for each attempt, such as a picking ID instead of the order ID.
 - **The library can't tell that a request is a late duplicate from an earlier wait in the same state.** If a process can return to a state, compare the `AwaitingSince` that the client saw, as it was read from the database, with the process's own before you advance it. The [example](#example-waiting-for-a-request) does this.
 - **A duplicate and an unknown participant look the same in the log.** The process only keeps who is left. The warning includes the completion and the remaining list.
-- **Use a new `DbContext` for each message or request, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date could make a valid completion look like a duplicate. Retrying with the context of a failed attempt throws instead of losing the completion or request.
+- **Use a new `DbContext` for each message or request, and for each retry.** EF Core returns the copy of the process that a context already holds, so one that is out of date could make a valid completion look like a duplicate. Retrying with the context of a failed attempt throws instead of losing the completion, request or cancellation.
 - **A process instance can only be started once.** If the save fails, retry with a new `DbContext` and a new process. Starting the same instance again throws.
 - **The outbox must write through the `DbContext` it is given.** One that runs its own SQL would write outside the transaction.
 - **A process needs a parameterless constructor, which can be private.** Without one, EF Core runs your other constructor on every load, which would publish the first event again. The mapping throws if it is missing. That happens when EF Core first builds the model: when you add a migration, or the first time the app uses the `DbContext`.
@@ -378,8 +424,9 @@ xUnit tests use the public API, with sample order processes. All of them run on 
 | 4. Overdue | Finds only unfinished processes past the cutoff that wait for participants. A completion doesn't reset the time |
 | 5. Deployments | Start a process, change the list in code, then finish it with the old list. The next state uses the new one |
 | 6. Requests | Advance a process with your own row, then make the save fail or never happen. Overlap two requests: one throws `DbUpdateConcurrencyException`, and its retry doesn't count. Advance a process that is missing, finished, in another state or waiting for participants: nothing changes or is logged. Complete one that waits for a request: it stays, and logs one warning. Return to a state, then send the first wait's `AwaitingSince`: it doesn't count |
+| 7. Cancelling | Cancel a process that waits for participants, with your own row, then make the save fail or never happen. Cancel one that waits for a request, and one that doesn't override `OnCancel`. Cancel one that is missing or finished: nothing changes or is logged. Overlap a cancellation with the last completion, with each one saving first: the other throws `DbUpdateConcurrencyException`, then retry it. On SQL Server, run this with `READ_COMMITTED_SNAPSHOT` on and off |
 
-Also tested: a process from start to finish, starting and completing or advancing one with a single `DbContext`, a retry that wrongly uses the same one, retrying a failed start, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
+Also tested: a process from start to finish, starting and completing, advancing or cancelling one with a single `DbContext`, a retry that wrongly uses the same one, retrying a failed start, both transitions from `Preparing`, and each misuse that must throw, including a missing concurrency token. A missing parameterless constructor must throw when the model is first built.
 
 ## Compared with MassTransit and Wolverine
 
@@ -387,7 +434,7 @@ From their docs on 25 December 2026, for MassTransit 9.3 and Wolverine 7.4.
 
 | | AllAboard | MassTransit sagas | Wolverine sagas |
 |---|---|---|---|
-| Fan-in | The only feature | [Composite events](https://masstransit.massient.com/guides/saga-state-machines/composite-event/) fire when every listed event has arrived. The list is in the state machine's code | A [fan-in guide](https://wolverinefx.net/guide/durability/saga-fan-in.html) uses the same shrinking list, which you write yourself |
+| Fan-in | The main feature. It can also wait for a request, and be cancelled | [Composite events](https://masstransit.massient.com/guides/saga-state-machines/composite-event/) fire when every listed event has arrived. The list is in the state machine's code | A [fan-in guide](https://wolverinefx.net/guide/durability/saga-fan-in.html) uses the same shrinking list, which you write yourself |
 | Simultaneous completions | Uses your concurrency token and your consumer's retries | EF Core sagas [lock the row by default](https://masstransit.massient.com/configuration/saga-repositories/entity-framework/). Optimistic concurrency needs a retry policy | EF Core sagas need [a mapped version and a retry policy](https://wolverinefx.net/guide/durability/sagas.html#saga-concurrency). For fan-in, the docs prefer handling one message at a time |
 | Outbox | Yours | [Built in](https://masstransit.massient.com/concepts/outbox/) | [Built in](https://wolverinefx.net/guide/durability/efcore/outbox-and-inbox.html) |
 | Timeouts and failed participants | None | Supported | Supported |
@@ -406,4 +453,5 @@ Each is one PR.
 3. **Simultaneous completions and rollback.** Rules 2 and 3. This is the riskiest part, so it comes before the rest.
 4. **Everything that must not advance.** Rules 1 and 5, and the misuse that must throw.
 5. **Waiting for a request.** Rule 6.
-6. **First release.** A README with the example, limits and participant rules, and publishing to NuGet.
+6. **Cancelling.** Rule 7.
+7. **First release.** A README with the example, limits and participant rules, and publishing to NuGet.
