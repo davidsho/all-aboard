@@ -93,7 +93,8 @@ public abstract class FanInProcess<TState>
         if (!IsCompleted)
         {
             throw new InvalidOperationException(
-                $"'{GetType().Name}' returned from OnCancel without calling Finish, so it would not be cancelled.");
+                $"'{GetType().Name}' returned from OnCancel without calling Finish, so it would not be cancelled. "
+                + "OnCancel must call Finish, not Await or AwaitRequest.");
         }
     }
 

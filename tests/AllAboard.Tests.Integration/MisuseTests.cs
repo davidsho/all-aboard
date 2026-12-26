@@ -96,7 +96,7 @@ public abstract class MisuseTests(IDatabaseServer server)
         var error = await Should.ThrowAsync<Exception>(() =>
             shop.CancelAsync<FaultyProcess, FaultyState>(process.Id));
 
-        ShouldBe(error, typeof(InvalidOperationException), "returned from OnCancel without calling Finish");
+        ShouldBe(error, typeof(InvalidOperationException), "must call Finish, not Await or AwaitRequest");
         var saved = await shop.ReadAsync(reader => reader.Set<FaultyProcess>().SingleAsync(CancellationToken));
         saved.State.ShouldBe(FaultyState.First);
         saved.IsCompleted.ShouldBeFalse();
