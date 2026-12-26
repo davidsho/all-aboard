@@ -1,6 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the package's NuGet page shows. -->
+  <PropertyGroup>
+    <Authors>davidsho</Authors>
+    <Description>A process waits for a known list of participants to finish work on one entity, then moves on exactly once, even if the last two finish at the same moment. For EF Core, with your own database, outbox and message consumer.</Description>
+    <PackageTags>efcore;fan-in;saga;process-manager;outbox;messaging</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/davidsho/all-aboard</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/davidsho/all-aboard</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The oldest version that users can have, so updating EF Core for the tests doesn't force them to update too. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" VersionOverride="10.0.0" />
   </ItemGroup>
 
   <!-- The library works with any EF Core database, so it must not bring one with it, even through another package. -->

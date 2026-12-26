@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Publishes a version: its Git tag, its image, `latest` and its GitHub release.
+# Publishes a version: its Git tag, its NuGet package and its GitHub release.
 #
-#   publish.sh <version> <image.tar>
+#   publish.sh <version> <package.nupkg>
 #
 # The tag comes first, because it reserves the version. The GitHub release comes last, so a version that has one is
-# complete. Running this again after a failure does only what is missing, and never replaces a published image.
-# Needs GH_TOKEN, GITHUB_REPOSITORY and GITHUB_ACTOR, and the whole Git history.
+# complete. Running this again after a failure does only what is missing, and never replaces a published package.
+# Needs GH_TOKEN and NUGET_API_KEY, and the whole Git history.
 set -euo pipefail
 version=$1
 file=$2
 here=$(dirname "$0")
 rules="$here/release.mjs"
-registry=ghcr.io
-name=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY")
-image=$registry/$name
 
 # Another release may have finished since this version was chosen, if only this job is run again.
 planned=$(node "$rules" plan)
@@ -31,29 +28,11 @@ if ! git rev-parse --quiet --verify "refs/tags/v$version"; then
   git push origin "refs/tags/v$version"
 fi
 
-echo "==> Image $image:$version"
-# Asks for the right to push too, because GitHub refuses a token that can only read a package that doesn't exist yet.
-token=$(curl -sS --fail --retry 3 --user "$GITHUB_ACTOR:$GH_TOKEN" \
-  "https://$registry/token?service=$registry&scope=repository:$name:pull,push" | jq -er .token)
-status=$(curl -sS --retry 3 --output /dev/null --write-out '%{http_code}' \
-  --header "Authorization: Bearer $token" --header 'Accept: application/vnd.oci.image.index.v1+json' \
-  "https://$registry/v2/$name/manifests/$version")
-skopeo login --username "$GITHUB_ACTOR" --password-stdin "$registry" <<< "$GH_TOKEN"
-case $status in
-  200) echo "Already published" ;;
-  404) skopeo copy --all --preserve-digests "oci-archive:$file" "docker://$image:$version" ;;
-  *)
-    echo "::error::Can't tell whether $image:$version exists, because the registry answered $status"
-    exit 1
-    ;;
-esac
+echo "==> NuGet package $version"
+# Skips a version that is already there, because NuGet never lets one be replaced.
+dotnet nuget push "$file" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
 
 released=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
-newest=$(node "$rules" is-newest "$version" <<< "$released")
-if [ "$newest" = true ]; then
-  echo "==> Image $image:latest"
-  skopeo copy --all --preserve-digests "docker://$image:$version" "docker://$image:latest"
-fi
 
 echo "==> GitHub release v$version"
 if grep -qxF "v$version" <<< "$released"; then
@@ -61,7 +40,7 @@ if grep -qxF "v$version" <<< "$released"; then
 else
   prerelease=false
   if [[ $version == 0.* ]]; then prerelease=true; fi
-  latest=$newest
+  latest=$(node "$rules" is-newest "$version" <<< "$released")
   # GitHub doesn't accept a pre-release as its latest release.
   if [ "$prerelease" = true ]; then latest=false; fi
   changes=$(node "$rules" notes "$version" <<< "$released")
@@ -72,7 +51,7 @@ $changes
 ## Get it
 
 \`\`\`bash
-docker pull $image:$version
+dotnet add package AllAboard --version $version
 \`\`\`
 
 $(cat "$here/project/upgrading.md")
