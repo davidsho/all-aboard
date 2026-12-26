@@ -142,13 +142,16 @@ jobs:
     if: needs.target.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    outputs:
+      # The commit reviewed, which is newer than target's if someone pushed during the wait.
+      sha: ${{ steps.wait.outputs.sha }}
     concurrency:
       group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     steps:
       # The review can't run the tests, so it needs their results. Follows the PR if someone pushes meanwhile.
       # Goes ahead after 2 minutes if there are no checks to wait for, as on a PR with merge conflicts, or
-      # after 20 minutes if they haven't finished.
+      # after 20 minutes if they haven't finished. The names cover every repo that has a copy of this file.
       - name: Wait for Verify
         id: wait
         env:
@@ -156,7 +159,10 @@ jobs:
         run: |
           missing=0
           for _ in $(seq 60); do
-            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha) && SHA=$head
+            if head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha) && [ "$head" != "$SHA" ]; then
+              SHA=$head
+              missing=0
+            fi
             left=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" --jq '
               [.check_runs[] | select(.name | test("^(verify|container|renamed)"))]
               | if length == 0 then "none" else map(select(.status != "completed")) | length end') || left=unknown
@@ -165,7 +171,7 @@ jobs:
             sleep 20
           done
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          if [ "$left" != 0 ]; then echo "::warning::Reviewing without Verify's result. Checks still running: $left"; fi
+          if [ "$left" != 0 ]; then echo "::warning::Reviewing without all check results. Unfinished checks: $left (none = no checks found, unknown = couldn't ask GitHub)"; fi
 
       # The PR's own commit, not the merge commit GitHub checks out by default, so line numbers match.
       - uses: actions/checkout@v7
@@ -274,7 +280,7 @@ jobs:
         id: post
         if: needs.review.result == 'success'
         env:
-          SHA: ${{ needs.target.outputs.sha }}
+          SHA: ${{ needs.review.outputs.sha || needs.target.outputs.sha }}
         run: |
           set -euo pipefail
           post() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input "$1" --jq .html_url 2>&1; }
@@ -301,7 +307,7 @@ jobs:
       - name: Show the result in the PR's checks
         if: always()
         env:
-          SHA: ${{ needs.target.outputs.sha }}
+          SHA: ${{ needs.review.outputs.sha || needs.target.outputs.sha }}
           POSTED: ${{ steps.post.outcome }}
         run: |
           set -euo pipefail

@@ -10,6 +10,7 @@ permissions:
 
 # The "Protect main" ruleset requires this job by name. If you rename it or give it a matrix, which adds the
 # matrix values to its name, change the ruleset too. Otherwise no PR can merge.
+# pr-review.yml waits for these checks by name too, so change its filter if you rename or add a job.
 jobs:
   verify:
     name: verify
