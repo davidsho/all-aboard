@@ -33,7 +33,6 @@ echo "==> NuGet package $version"
 dotnet nuget push "$file" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
 
 released=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
-newest=$(node "$rules" is-newest "$version" <<< "$released")
 
 echo "==> GitHub release v$version"
 if grep -qxF "v$version" <<< "$released"; then
@@ -41,7 +40,7 @@ if grep -qxF "v$version" <<< "$released"; then
 else
   prerelease=false
   if [[ $version == 0.* ]]; then prerelease=true; fi
-  latest=$newest
+  latest=$(node "$rules" is-newest "$version" <<< "$released")
   # GitHub doesn't accept a pre-release as its latest release.
   if [ "$prerelease" = true ]; then latest=false; fi
   changes=$(node "$rules" notes "$version" <<< "$released")
